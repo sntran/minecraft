@@ -178,7 +178,43 @@
     bot._client.on('end', function (reason) { report('end', { reason: String(reason).slice(0, 300) }) })
     bot._client.on('error', function (err) { report('client-error', { message: String(err && err.message).slice(0, 300) }) })
     bot._client.on('kick_disconnect', function (packet) { report('kick', { reason: JSON.stringify(packet).slice(0, 300) }) })
+    guardWrites(bot._client)
     report('connect', {})
+  }
+
+  // One packet that the client can not encode stops the encoder of the
+  // connection. Then no packet goes to the server, also no chat. In a test,
+  // a packet with an item and no value for the item did this. This function
+  // encodes each packet before the client sends it. An item packet without
+  // an item gets an empty item. A different packet that can not be encoded
+  // is not sent. The report has the name of the packet.
+  var ITEM_PACKETS = { window_click: 'item', set_creative_slot: 'item', edit_book: 'new_book' }
+
+  function guardWrites (client) {
+    var write = client.write
+    if (typeof write !== 'function' || client.__infiniteGuard) return
+    client.__infiniteGuard = true
+    client.write = function (name, params) {
+      var serializer = this.serializer
+      if (serializer && typeof serializer.createPacketBuffer === 'function') {
+        var field = ITEM_PACKETS[name]
+        if (field && params && params[field] == null) {
+          params[field] = { present: false }
+          report('packet-fixed', { name: name, field: field })
+        }
+        try {
+          serializer.createPacketBuffer({ name: name, params: params })
+        } catch (err) {
+          report('packet-dropped', {
+            name: String(name),
+            fields: params ? Object.keys(params).join(',') : '',
+            message: String(err && err.message).slice(0, 200)
+          })
+          return
+        }
+      }
+      return write.apply(this, arguments)
+    }
   }
 
   function watchBot () {

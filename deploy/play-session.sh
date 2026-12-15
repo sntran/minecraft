@@ -76,6 +76,13 @@ deployment() {
     gh api -X POST "repos/$GITHUB_REPOSITORY/deployments/$id/statuses" -f state=success \
       -f environment_url="$2" -f log_url="$log_url" -f description="The session runs" > /dev/null ||
       echo "The status of the deployment was not set." >&2
+    # Only the deployment of this session stays. GitHub deletes only an
+    # inactive deployment, thus each old one is marked inactive first.
+    for old in $(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=play&per_page=100" --jq ".[] | select(.id != $id) | .id" 2>/dev/null); do
+      gh api -X POST "repos/$GITHUB_REPOSITORY/deployments/$old/statuses" -f state=inactive > /dev/null 2>&1
+      gh api -X DELETE "repos/$GITHUB_REPOSITORY/deployments/$old" > /dev/null 2>&1 ||
+        echo "The old deployment $old was not deleted." >&2
+    done
   else
     id=$(cat "$RUN/deployment-id" 2>/dev/null) || return 0
     gh api -X POST "repos/$GITHUB_REPOSITORY/deployments/$id/statuses" -f state=inactive \

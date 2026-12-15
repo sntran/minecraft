@@ -103,7 +103,8 @@ not a server for regular play.
    number of hours (1 to 5) and, if you want, a password.
 2. After approximately 10 seconds, the link is on the page Deployments of
    the repository: "play", then "View deployment". The log of the step
-   "Start the tunnel" also has it. The page shows "The game starts" and loads again by
+   "Start the tunnel" also has it. Each session deletes the deployments
+   of the sessions before it, thus the page has only one. The page shows "The game starts" and loads again by
    itself until the game is ready (approximately 1 to 2 minutes).
 3. To stop early, cancel the run. A new session also stops the session
    that runs.
