@@ -1,0 +1,7 @@
+02:16:45 Start. The session stops after 60 minutes.
+02:16:45 World: the world of the last session is back.
+02:16:45 Password: on.
+02:16:50 Tunnel: ready. The link is on the page Deployments of the repository.
+02:17:54 Image: ready
+02:18:25 Game: ready after 31 s
+03:17:56 End.

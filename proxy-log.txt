@@ -1,0 +1,6 @@
+2026-12-15T02:18:24Z proxy: listening on 127.0.0.1:25567, target 127.0.0.1:25565
+2026-12-15T02:18:25Z proxy: no connection: :closed
+2026-12-15T02:18:35Z proxy: a player connected
+2026-12-15T02:19:06Z proxy: a player disconnected (the player closed the connection); keep-alive answers: 2, late answers of the player removed: 2
+2026-12-15T02:20:57Z proxy: a player connected
+2026-12-15T02:25:26Z proxy: a player disconnected (the player closed the WebSocket); keep-alive answers: 18, late answers of the player removed: 10
