@@ -1,0 +1,39 @@
+# Fly.io configuration of the game (deploy/README.md).
+# The app name is also the address: https://<app>.fly.dev. Each part of the
+# site needs the password (the secret GATE_PASSWORD).
+app = "20w14infinite"
+primary_region = "iad"
+
+# deploy/start.sh saves the world on this signal. The save of a large world
+# can take some seconds.
+kill_signal = "SIGTERM"
+kill_timeout = 90
+swap_size_mb = 512
+
+[build]
+  dockerfile = "deploy/Dockerfile"
+
+[env]
+  # The players who can use operator commands (for example /gamemode or
+  # /tp), with spaces. /warp and the portals do not need it.
+  OPS = ""
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # The machine stops when nobody plays, and starts on the next visit.
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+[[mounts]]
+  # The world, the downloaded files of Mojang, and the dimension values.
+  source = "data"
+  destination = "/data"
+
+# A shared CPU of Fly.io has a base share of 6.25% and a short burst.
+# The game server needs a full core: on shared-cpu-2x the start took more
+# than 6 minutes. performance-1x has one full core.
+[[vm]]
+  size = "performance-1x"
+  memory = "2gb"

@@ -1,0 +1,15 @@
+diff --git a/src/index.ts b/src/index.ts
+index 9ca59b1..945fea9 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -712,7 +712,9 @@ export async function connect (connectOptions: ConnectOptions) {
+       bot._client.emit('connect')
+     } else if (clientDataStream) {
+       // bot.emit('inject_allowed')
+-      bot._client.emit('connect')
++      // minecraft-protocol sends "connect" itself for a stream (tcp_dns.js,
++      // process.nextTick). A second "connect" starts a second handshake and
++      // login on the same connection, and the server ends it.
+     } else {
+       const setupConnectHandlers = () => {
+         bot._client.socket['handleStringMessage'] = function (message: string) {

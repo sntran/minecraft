@@ -1,0 +1,10 @@
+# Only the scripts go into the image. No file of Mojang goes into it.
+.git
+.github
+run
+**/node_modules
+*.md
+# The files that start a session or a deploy change often. The image does
+# not use them.
+deploy/play
+deploy/trigger

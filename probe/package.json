@@ -1,0 +1,11 @@
+{
+  "name": "probe",
+  "private": true,
+  "description": "Test tools for the 20w14infinite server.",
+  "dependencies": {
+    "minecraft-data": "^3.100.0",
+    "minecraft-protocol": "^1.68.0",
+    "mineflayer": "^4.39.0",
+    "playwright-core": "^1.50.0"
+  }
+}

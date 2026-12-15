@@ -1,0 +1,161 @@
+diff --git a/src/mesher-shared/world.ts b/src/mesher-shared/world.ts
+index 77f68a7..36601f9 100644
+--- a/src/mesher-shared/world.ts
++++ b/src/mesher-shared/world.ts
+@@ -56,6 +56,15 @@ export type WorldBlock = Omit<Block, 'position'> & {
+   _properties?: Record<string, any>
+ }
+ 
++// 20w14infinite: a biome number that the worker does not know yet. It has the
++// values of plains and the name "_pending:<number>" until the colors come
++// (wasm-mesher/bridge/render-from-wasm.ts).
++const pendingBiomes: Record<number, any> = {}
++function pendingBiome (id: number, plains: any) {
++  if (!Number.isInteger(id)) return plains
++  return (pendingBiomes[id] ??= { ...plains, id, name: `_pending:${id}` })
++}
++
+ export class World {
+   config = defaultMesherConfig
+   Chunk: typeof import('prismarine-chunk/types/index').PCChunk
+@@ -268,8 +277,10 @@ export class World {
+     if (block.name === 'flowing_lava') block.name = 'lava'
+     if (block.name === 'bubble_column') block.name = 'water' // TODO need to distinguish between water and bubble column
+     // block.position = loc // it overrides position of all currently loaded blocks
++    const biomeId = column.getBiome(locInChunk)
++    // 20w14infinite: a generated biome is not in the data of the version.
+     //@ts-expect-error
+-    block.biome = this.biomeCache[column.getBiome(locInChunk)] ?? this.biomeCache[1] ?? this.biomeCache[0]
++    block.biome = this.biomeCache[biomeId] ?? (globalThis as any).__infiniteBiomes?.[biomeId] ?? pendingBiome(biomeId, this.biomeCache[1] ?? this.biomeCache[0])
+     if (block.name === 'redstone_ore') block.transparent = false
+     return block
+   }
+diff --git a/src/wasm-mesher/bridge/render-from-wasm.ts b/src/wasm-mesher/bridge/render-from-wasm.ts
+index 838b95a..f7b08da 100644
+--- a/src/wasm-mesher/bridge/render-from-wasm.ts
++++ b/src/wasm-mesher/bridge/render-from-wasm.ts
+@@ -44,13 +44,51 @@ let tintsInitialized = false
+ function initializeTints() {
+   if (tintsInitialized) return
+   for (const key of Object.keys(tintsJson as Record<string, unknown>)) {
+-    tints[key] = prepareTints((tintsJson as Record<string, unknown>)[key])
++    tints[key] = prepareTints((tintsJson as Record<string, unknown>)[key], key)
+   }
+   tintsInitialized = true
+ }
+ 
+-function prepareTints(tints: any) {
++// 20w14infinite: the generated biomes of a dimension have their own colors.
++// The page sends them to the worker (message "infiniteBiomes"). The shader
++// cubes use a palette that the main thread makes one time, thus a block with
++// a colored face in such a biome takes the usual geometry, with the colors
++// of these maps. Before the colors come, the world of the worker gives a
++// biome with the name "_pending:<number>" (mesher-shared/world.ts); a
++// section that uses a color of such a biome goes into pendingTintSections,
++// and the worker sends these sections back when the colors come.
++const tintMaps: Record<string, Map<string, number[]>> = {}
++export const infiniteBiomeNames = new Set<string>()
++export const pendingTintSections = new Set<string>()
++let currentSectionKey = ''
++
++const isGeneratedBiome = (biome: string | undefined) => !!biome && (biome.startsWith('_pending:') || infiniteBiomeNames.has(biome))
++
++function notePendingTint (biome: string | undefined) {
++  if (biome && biome.startsWith('_pending:')) pendingTintSections.add(currentSectionKey)
++}
++
++const modelHasTint = new WeakMap<object, boolean>()
++function hasTintedFace (model: any): boolean {
++  const known = modelHasTint.get(model)
++  if (known !== undefined) return known
++  const tinted: boolean = (model.elements ?? []).some((element: any) => Object.values(element.faces ?? {}).some((face: any) => face?.tintindex !== undefined))
++  modelHasTint.set(model, tinted)
++  return tinted
++}
++
++export function registerInfiniteBiome(name: string, colors: { grass?: number, foliage?: number, water?: number }) {
++  initializeTints()
++  infiniteBiomeNames.add(name)
++  for (const kind of ['grass', 'foliage', 'water'] as const) {
++    const color = colors[kind]
++    if (typeof color === 'number') tintMaps[kind]?.set(name, tintToGl(color & 0xff_ff_ff))
++  }
++}
++
++function prepareTints(tints: any, kind?: string) {
+   const map = new Map()
++  if (kind) tintMaps[kind] = map
+   const defaultValue = tintToGl(tints.default)
+   for (let { keys, color } of tints.data) {
+     color = tintToGl(color)
+@@ -382,9 +420,11 @@ function getTint(
+       return tints.constant[blockName] || [1, 1, 1]
+     } else if (blockName.includes('leaves') || blockName === 'vine') {
+       initializeTints()
++      notePendingTint(biome)
+       return tints.foliage[biome || 'plains'] || [1, 1, 1]
+     } else {
+       initializeTints()
++      notePendingTint(biome)
+       return tints.grass[biome || 'plains'] || [1, 1, 1]
+     }
+   }
+@@ -464,6 +504,7 @@ const renderLiquidToGeometry = (
+       let m = 1
+       if (Math.abs(dir[0]) > 0) m = 0.6
+       else if (Math.abs(dir[2]) > 0) m = 0.8
++      notePendingTint(biome)
+       const wt = tints.water[biome] || [1, 1, 1]
+       tint = [wt[0] * m, wt[1] * m, wt[2] * m]
+     }
+@@ -556,6 +597,7 @@ export function renderWasmOutputToGeometry(
+   world?: World,
+   options?: RenderWasmOptions
+ ): ExportedSection {
++  currentSectionKey = sectionKey
+   const DEBUG = false
+   const log = (...args) => {
+     if (DEBUG) {
+@@ -670,7 +712,7 @@ export function renderWasmOutputToGeometry(
+       const modelVars = cachedModel.models[0]
+       const model = modelVars?.[0]
+       const element = model?.elements?.[0]
+-      if (model && element) {
++      if (model && element && !(isGeneratedBiome(biome) && hasTintedFace(model))) {
+         const doAO = (model as { ao?: boolean }).ao ?? cachedModel.boundingBox !== 'empty'
+ 
+         let forceCullMask = 0
+diff --git a/src/wasm-mesher/worker/mesherWasm.ts b/src/wasm-mesher/worker/mesherWasm.ts
+index e3d16a0..d045bff 100644
+--- a/src/wasm-mesher/worker/mesherWasm.ts
++++ b/src/wasm-mesher/worker/mesherWasm.ts
+@@ -1,7 +1,7 @@
+ import { Vec3 } from 'vec3'
+ import { setClientLightProbePositions } from '../../lighting/debug/clientLightProbe'
+ import { convertChunkToWasm, getBlockMeta, getGlobalPaletteBits, type ChunkConversionResult } from '../bridge/convertChunk'
+-import { extractColumnHeightmap, splitColumnWasmOutputToSections } from '../bridge/render-from-wasm'
++import { extractColumnHeightmap, pendingTintSections, registerInfiniteBiome, splitColumnWasmOutputToSections } from '../bridge/render-from-wasm'
+ import { createGeometryIndexArray } from '../bridge/geometryIndices'
+ import { setBlockStatesData as setMesherData } from '../../mesher-shared/models'
+ import { defaultMesherConfig, type MesherGeometryOutput, SECTION_HEIGHT } from '../../mesher-shared/shared'
+@@ -959,6 +959,20 @@ const handleMessage = async (data: any) => {
+   }
+ 
+   switch (data.type) {
++    case 'infiniteBiomes': {
++      // 20w14infinite: the generated biomes of the dimension and their colors.
++      const store = ((globalThis as any).__infiniteBiomes ??= {})
++      for (const biome of data.biomes ?? []) {
++        store[biome.id] = { id: biome.id, name: biome.name, temperature: biome.temperature, rainfall: biome.rainfall }
++        registerInfiniteBiome(biome.name, biome)
++      }
++      // The sections that used a color before the colors came: the page
++      // builds them again.
++      const sections = [...pendingTintSections]
++      pendingTintSections.clear()
++      ;(globalThis as any).postMessage({ type: 'infiniteBiomesDirty', sections })
++      break
++    }
+     case 'viewerChunkPosition': {
+       viewerChunk = { x: data.x, z: data.z }
+       break

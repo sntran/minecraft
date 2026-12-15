@@ -1,0 +1,78 @@
+# Deploy the game to Fly.io (deploy/README.md).
+# Change the file deploy/trigger and push, or start the workflow by hand.
+# The repository needs two secrets: FLY_API_TOKEN (a deploy token of
+# Fly.io) and GATE_PASSWORD (the password of the site). The workflow makes
+# the app and its volume if they do not exist.
+name: deploy
+
+on:
+  push:
+    branches: ['spike/**', 'feat/**']
+    paths:
+      - 'deploy/trigger'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+      GATE_PASSWORD: ${{ secrets.GATE_PASSWORD }}
+      FLY_ORG: ${{ vars.FLY_ORG || 'personal' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the secrets
+        run: |
+          missing=0
+          for name in FLY_API_TOKEN GATE_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::The repository secret $name has no value. See deploy/README.md."
+              missing=1
+            fi
+          done
+          if [ "${#GATE_PASSWORD}" -lt 8 ]; then
+            echo "::error::GATE_PASSWORD must have 8 or more characters."
+            missing=1
+          fi
+          exit $missing
+
+      # superfly/flyctl-actions 1.6
+      - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1
+
+      - name: Make the app, the volume, and the secret
+        run: |
+          APP=$(sed -n 's/^app = "\(.*\)"$/\1/p' fly.toml)
+          REGION=$(sed -n 's/^primary_region = "\(.*\)"$/\1/p' fly.toml)
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          if ! flyctl status --app "$APP" > /dev/null 2>&1; then
+            flyctl apps create "$APP" --org "$FLY_ORG"
+          fi
+          if [ "$(flyctl volumes list --app "$APP" --json | jq length)" = 0 ]; then
+            flyctl volumes create data --app "$APP" --region "$REGION" --size 3 --yes
+          fi
+          # The value goes through standard input, not the command line.
+          printf 'GATE_PASSWORD=%s\n' "$GATE_PASSWORD" | flyctl secrets import --app "$APP" --stage
+
+      - name: Deploy
+        run: flyctl deploy --app "$APP" --remote-only --ha=false
+
+      - name: Show the address
+        run: |
+          URL="https://$APP.fly.dev"
+          {
+            echo "### The game"
+            echo
+            echo "Open this link on the tablet, then type the password:"
+            echo
+            GAME=$(node -p 'encodeURIComponent(process.argv[1])' "wss://$APP.fly.dev/mc")
+            echo "$URL/?ip=$GAME&version=1.15.9&username=kid&setting=serverResourcePacks:%22always%22"
+          } >> "$GITHUB_STEP_SUMMARY"

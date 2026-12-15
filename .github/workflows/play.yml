@@ -1,0 +1,120 @@
+# A play session of the Fly.io image on a GitHub runner, for tests on a
+# phone or a tablet (deploy/play-session.sh).
+#
+# Start: Actions, play, "Run workflow". The field "hours" sets the length
+# of the session (1 to 5). The field "password" is the password of the
+# site; the logs do not show it. Without a password, each person with the
+# link can open the game. The link is in the summary of the run after
+# approximately 10 seconds.
+#
+# A push that changes the file deploy/play on a branch with the prefix
+# feat/ or spike/ also starts a session. Its line "hours=N" sets the length.
+#
+# Stop early: cancel the run. The game server then saves the world.
+#
+# The world stays between sessions in the cache of GitHub Actions. GitHub
+# removes a cache that is not used for 7 days.
+name: play
+
+on:
+  push:
+    branches: ['spike/**', 'feat/**']
+    paths:
+      - 'deploy/play'
+  workflow_dispatch:
+    inputs:
+      hours:
+        description: 'Length of the session in hours (1 to 5)'
+        default: '3'
+      password:
+        description: 'Password of the site (empty: no password). The logs do not show it.'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: play
+  cancel-in-progress: true
+
+jobs:
+  session:
+    runs-on: ubuntu-latest
+    # 5 hours of play, plus the build of the image and the save of the world.
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the length of the session
+        env:
+          INPUT_HOURS: ${{ inputs.hours }}
+        run: |
+          hours=$INPUT_HOURS
+          [ -n "$hours" ] || hours=$(sed -n 's/^hours=\([0-9]*\).*$/\1/p' deploy/play | head -n 1)
+          case "$hours" in
+            1|2|3|4|5) ;;
+            *) hours=3 ;;
+          esac
+          echo "The session lasts $hours hours."
+          echo "MINUTES=$((hours * 60))" >> "$GITHUB_ENV"
+
+      - name: Get the world of the last session
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            run/data/run/server/world
+            run/data/run/dims
+          key: world-${{ github.run_id }}
+          restore-keys: world-
+
+      # The link is on debug/play before the image is ready.
+      - name: Start the tunnel
+        env:
+          GATE_PASSWORD: ${{ secrets.GATE_PASSWORD }}
+        run: bash deploy/play-session.sh tunnel
+
+      - uses: docker/setup-buildx-action@v3
+
+      # The cache keeps the layers of all stages (mode=max). The stage
+      # "client" deletes the server file in the same step that makes the
+      # data report, thus no layer has a file of Mojang. The layers have the
+      # data report and the client tables, which come from the report.
+      - name: Build the image
+        continue-on-error: true
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          tags: infinite
+          load: true
+          cache-from: type=gha,scope=play
+          cache-to: type=gha,mode=max,scope=play
+
+      - name: Run the session
+        run: bash deploy/play-session.sh run
+
+      # This step also runs when the run is cancelled. The stop signal makes
+      # the game server save the world.
+      - name: Stop the game
+        if: always()
+        run: |
+          docker stop -t 90 infinite > /dev/null 2>&1 || true
+          sudo chmod -R a+rX run/data 2>/dev/null || true
+
+      - name: Save the world
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            run/data/run/server/world
+            run/data/run/dims
+          key: world-${{ github.run_id }}
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs
+          path: run/data/run/logs
+          if-no-files-found: ignore

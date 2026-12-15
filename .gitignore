@@ -1,0 +1,3 @@
+# Files that the test makes. Do not put Mojang files in this repository.
+run/
+node_modules/

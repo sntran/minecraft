@@ -1,0 +1,31 @@
+diff --git a/src/getCollisionShapes.ts b/src/getCollisionShapes.ts
+index bbf3e92..6b13bbf 100644
+--- a/src/getCollisionShapes.ts
++++ b/src/getCollisionShapes.ts
+@@ -21,6 +21,26 @@ window.globalGetCollisionShapes = (version) => {
+     blocks.chain = blocks.iron_chain
+   }
+ 
++  // 20w14infinite (protocol 709): the names of release 1.15 that the renames
++  // do not cover, and the blocks of the snapshot. "zone" has no collision in
++  // the game (ZoneBlock has an empty shape).
++  const sameShape = {
++    grass: 'short_grass',
++    grass_path: 'dirt_path',
++    soul_fire_torch: 'soul_torch',
++    soul_fire_wall_torch: 'soul_wall_torch',
++    soul_fire_lantern: 'soul_lantern',
++    neither_portal: 'nether_portal',
++    netherite_stairs: 'stone_stairs',
++    book_box: 'bookshelf',
++    ant: 'stone',
++    cursor: 'glass',
++    zone: 'air',
++  }
++  for (const [name, source] of Object.entries(sameShape)) {
++    if (blocks[name] === undefined && blocks[source] !== undefined) blocks[name] = blocks[source]
++  }
++
+   const collisionShapes = {
+     ...collisionShapesInit,
+     blocks

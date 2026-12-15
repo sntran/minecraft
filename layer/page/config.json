@@ -1,0 +1,19 @@
+{
+  "defaultProxies": [],
+  "promoteServers": [],
+  "mapsProvider": "",
+  "p2pRelayServer": "",
+  "pauseLinks": [],
+  "defaultSettings": {
+    "loadPlayerSkins": false,
+    "sendPerfData": false,
+    "errorReporting": false,
+    "enableMusic": false
+  },
+  "forceSettings": {
+    "loadPlayerSkins": true,
+    "sendPerfData": true,
+    "errorReporting": true,
+    "enableMusic": true
+  }
+}

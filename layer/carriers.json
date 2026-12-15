@@ -1,0 +1,26 @@
+{
+  "note": "Each special block of 20w14infinite goes through ViaProxy as a block that release 1.16 has and that the snapshot does not have. Thus the block can not occur for a different reason. The resource pack gives these blocks the look of the special blocks.",
+  "blocks": {
+    "book_box": {
+      "facing=north": "polished_blackstone_bricks",
+      "facing=south": "cracked_polished_blackstone_bricks",
+      "facing=west": "chiseled_polished_blackstone",
+      "facing=east": "gilded_blackstone"
+    },
+    "ant": {
+      "facing=north": "blackstone",
+      "facing=south": "polished_blackstone",
+      "facing=west": "chiseled_nether_bricks",
+      "facing=east": "cracked_nether_bricks"
+    },
+    "cursor": {
+      "": "quartz_bricks"
+    },
+    "zone": {
+      "": "blackstone_slab[type=double,waterlogged=false]"
+    },
+    "netherite_stairs": {
+      "*": "blackstone_stairs"
+    }
+  }
+}
