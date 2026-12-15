@@ -19,7 +19,7 @@ server.
 ## Play
 
 - **A play session on a GitHub runner** (for tests): Actions, "play",
-  "Run workflow". The link is in the summary of the run. See
+  "Run workflow". The link is on the page Deployments ("play"). See
   `deploy/README.md`.
 - **Fly.io**: `fly.toml` and `deploy/README.md`.
 - **A computer with Docker**: build `deploy/Dockerfile` and run it with a

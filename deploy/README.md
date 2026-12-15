@@ -101,15 +101,16 @@ not a server for regular play.
 
 1. In the Actions tab, select "play", then "Run workflow". Type the
    number of hours (1 to 5) and, if you want, a password.
-2. Open the run. After approximately 10 seconds, its summary has the link
-   "Open the game". The page shows "The game starts" and loads again by
+2. After approximately 10 seconds, the link is on the page Deployments of
+   the repository: "play", then "View deployment". The log of the step
+   "Start the tunnel" also has it. The page shows "The game starts" and loads again by
    itself until the game is ready (approximately 1 to 2 minutes).
 3. To stop early, cancel the run. A new session also stops the session
    that runs.
 
 The password: the logs do not show it. Without a password, the site has
 no gate, and each person with the link can open the game. In a public
-repository, the summary of the run is public. The secret `GATE_PASSWORD`
+repository, the page Deployments and the logs are public. The secret `GATE_PASSWORD`
 is the password when the field is empty.
 
 A push that changes the file `deploy/play` on a branch with the prefix

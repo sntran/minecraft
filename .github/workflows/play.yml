@@ -4,8 +4,9 @@
 # Start: Actions, play, "Run workflow". The field "hours" sets the length
 # of the session (1 to 5). The field "password" is the password of the
 # site; the logs do not show it. Without a password, each person with the
-# link can open the game. The link is in the summary of the run after
-# approximately 10 seconds.
+# link can open the game. After approximately 10 seconds, the link is on
+# the page Deployments of the repository ("play", "View deployment"), and
+# in the log of the step "Start the tunnel".
 #
 # A push that changes the file deploy/play on a branch with the prefix
 # feat/ or spike/ also starts a session. Its line "hours=N" sets the length.
@@ -33,6 +34,7 @@ on:
 
 permissions:
   contents: write
+  deployments: write
 
 concurrency:
   group: play
@@ -72,6 +74,7 @@ jobs:
       - name: Start the tunnel
         env:
           GATE_PASSWORD: ${{ secrets.GATE_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
         run: bash deploy/play-session.sh tunnel
 
       - uses: docker/setup-buildx-action@v3
@@ -98,8 +101,11 @@ jobs:
       # the game server save the world.
       - name: Stop the game
         if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           docker stop -t 90 infinite > /dev/null 2>&1 || true
+          bash deploy/play-session.sh end
           sudo chmod -R a+rX run/data 2>/dev/null || true
 
       - name: Save the world

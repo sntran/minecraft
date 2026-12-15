@@ -18,7 +18,8 @@
 # the log, thus the logs do not show it. Without a password, the site has no
 # gate: each person with the link can open the game.
 #
-# The link goes to the summary of the run. The status and the page reports
+# The link goes to the deployment "play" (the page Deployments of the
+# repository) and to the log of the step. The status and the page reports
 # go to the branch debug/play. In a public repository, these are public.
 set -u
 
@@ -60,6 +61,27 @@ wait_page() {
     }).listen(8080, "127.0.0.1")
   ' > "$RUN/wait-page.log" 2>&1 &
   echo $! > "$RUN/wait-page.pid"
+}
+
+# A GitHub deployment "play" with the link of the session. "deployment
+# start LINK" makes it; "deployment end" marks it as inactive. It needs
+# GH_TOKEN with the permission "deployments: write".
+deployment() {
+  [ -n "${GH_TOKEN:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] || return 0
+  local id log_url="${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY/actions/runs/${GITHUB_RUN_ID:-}"
+  if [ "$1" = start ]; then
+    id=$(printf '{"ref":"%s","environment":"play","auto_merge":false,"required_contexts":[],"description":"Play session"}' "${GITHUB_SHA:-main}" |
+      gh api -X POST "repos/$GITHUB_REPOSITORY/deployments" --input - --jq .id) || { echo "The deployment was not made." >&2; return 0; }
+    echo "$id" > "$RUN/deployment-id"
+    gh api -X POST "repos/$GITHUB_REPOSITORY/deployments/$id/statuses" -f state=success \
+      -f environment_url="$2" -f log_url="$log_url" -f description="The session runs" > /dev/null ||
+      echo "The status of the deployment was not set." >&2
+  else
+    id=$(cat "$RUN/deployment-id" 2>/dev/null) || return 0
+    gh api -X POST "repos/$GITHUB_REPOSITORY/deployments/$id/statuses" -f state=inactive \
+      -f description="The session ended" > /dev/null 2>&1
+    rm -f "$RUN/deployment-id"
+  fi
 }
 
 tunnel() {
@@ -117,16 +139,12 @@ tunnel() {
   echo "$host" > "$RUN/host"
   game=$(node -p 'encodeURIComponent(process.argv[1])' "wss://$host/mc")
   link="https://$host/?ip=$game&version=1.15.9&username=kid&setting=serverResourcePacks:%22always%22"
-  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-    {
-      echo "### The game"
-      echo
-      echo "[Open the game]($link)"
-      echo
-      echo "The page shows \"The game starts\" until the game is ready. The session lasts $((MINUTES / 60)) hours. To stop it early, cancel this run."
-    } >> "$GITHUB_STEP_SUMMARY"
-  fi
-  status "Tunnel: ready. The link is in the summary of the run."
+  # The link must show while the session runs. A summary of a step shows
+  # only after the end of the job, thus the link goes to a deployment
+  # "play" (the page Deployments of the repository) and to this log.
+  echo "Open the game: $link"
+  deployment start "$link"
+  status "Tunnel: ready. The link is on the page Deployments of the repository."
   publish "Report the tunnel"
 }
 
@@ -178,6 +196,7 @@ run() {
   done
 
   docker stop -t 90 infinite > /dev/null
+  deployment end
   status "End."
   publish "End the session"
 }
@@ -185,6 +204,7 @@ run() {
 case "${1:-}" in
   tunnel) tunnel ;;
   run) run ;;
-  *) echo "Usage: bash deploy/play-session.sh tunnel|run" >&2; exit 2 ;;
+  end) deployment end ;;
+  *) echo "Usage: bash deploy/play-session.sh tunnel|run|end" >&2; exit 2 ;;
 esac
 exit 0
