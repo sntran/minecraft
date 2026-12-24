@@ -18,12 +18,13 @@ server.
 
 ## Play
 
+- **A computer at home** (for regular play): `deploy/compose.yml`. See
+  `deploy/README.md`, "A computer at home".
 - **A play session on a GitHub runner** (for tests): Actions, "play",
-  "Run workflow". The link is on the page Deployments ("play"). See
-  `deploy/README.md`.
+  "Run workflow". The game is ready after approximately 40 seconds. The
+  link is on the page Deployments ("play"), and the start page
+  `docs/index.html` finds it. See `deploy/README.md`.
 - **Fly.io**: `fly.toml` and `deploy/README.md`.
-- **A computer with Docker**: build `deploy/Dockerfile` and run it with a
-  volume on `/data` and port 8080.
 
 ## The parts
 
@@ -32,7 +33,8 @@ server.
 | `client/` | The build of the browser client for protocol 709, with patches for the blocks and the biome colors of the snapshot |
 | `layer/` | The page script (sky, fog, biome colors, reports), the web hook, the password gate, the resource pack, and the tool that reads the values of each dimension |
 | `proxy/` | The game proxy and its tests |
-| `deploy/` | The image, the start program, and the play session |
+| `deploy/` | The image, the start program, the play session, and the setup for a computer at home |
+| `docs/` | The start page, which finds the play session that runs |
 | `probe/` | The start scripts of the chain, and tools to record and replay the packets of the server |
 
 `FINDINGS.md` has the results of the tests.

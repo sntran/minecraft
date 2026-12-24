@@ -52,11 +52,9 @@ starts" and loads again by itself.
 
 ## The link
 
-```
-https://<app>.fly.dev/?ip=wss%3A%2F%2F<app>.fly.dev%2Fmc&version=1.15.9&username=kid&setting=serverResourcePacks:%22always%22
-```
-
-The version `1.15.9` is the name of protocol 709 in the client.
+The link is `https://<app>.fly.dev/`. The web server changes it to the
+address that joins the game. The version `1.15.9` in this address is the
+name of protocol 709 in the client.
 
 The site asks for the password one time. A cookie keeps the tablet signed
 in for one year. Put the link on the home screen of the tablet.
@@ -72,7 +70,7 @@ then stop working.
 
 ## The image
 
-`deploy/Dockerfile` has three stages:
+`deploy/Dockerfile` has three main stages:
 
 - `client` downloads the server file, makes its data report, and builds
   the client with `client/build.sh`. The server file stays in this stage.
@@ -95,24 +93,32 @@ for the server. A license of Minecraft: Java Edition is necessary.
 
 ## A play session on a GitHub runner
 
-The workflow `play.yml` runs the image on a GitHub runner for some hours,
+The workflow `play.yml` runs the game on a GitHub runner for some hours,
 behind a quick tunnel of Cloudflare. It is for tests: a GitHub runner is
 not a server for regular play.
 
 1. In the Actions tab, select "play", then "Run workflow". Type the
    number of hours (1 to 5) and, if you want, a password.
-2. After approximately 10 seconds, the link is on the page Deployments of
-   the repository: "play", then "View deployment". The log of the step
-   "Start the tunnel" also has it. Each session deletes the deployments
-   of the sessions before it, thus the page has only one. The page shows "The game starts" and loads again by
-   itself until the game is ready (approximately 1 to 2 minutes).
-3. To stop early, cancel the run. A new session also stops the session
+2. Open the start page (see below), or open the link: after approximately
+   10 seconds it is on the page Deployments of the repository ("play",
+   then "View deployment"), and in the log of the step "Start the game
+   and the tunnel".
+3. The page shows "The game starts" and loads again by itself until the
+   game is ready. This takes approximately 40 seconds from "Run
+   workflow". After a change in `client/`, `proxy/`, or the Dockerfile,
+   and after 7 days without a session, it takes approximately 2 minutes.
+4. To stop early, cancel the run. A new session also stops the session
    that runs.
+
+The link has no long address: the site changes `/` to the address that
+joins the game. `/?name=anna` joins with the name anna; the usual name is
+kid. Each name has its own place and its own items in the world. If the
+connection ends, the page loads again and joins again.
 
 The password: the logs do not show it. Without a password, the site has
 no gate, and each person with the link can open the game. In a public
-repository, the page Deployments and the logs are public. The secret `GATE_PASSWORD`
-is the password when the field is empty.
+repository, the page Deployments and the logs are public. The secret
+`GATE_PASSWORD` is the password when the field is empty.
 
 A push that changes the file `deploy/play` on a branch with the prefix
 `feat/` or `spike/` also starts a session. The line `hours=N` in the file
@@ -124,13 +130,66 @@ cancelled. The next session loads it from the cache of GitHub Actions.
 GitHub removes a cache that is not used for 7 days; then the next session
 makes a new world. The address changes at each session.
 
-The workflow keeps the layers of the image in the cache of GitHub
-Actions, thus a build without changes takes approximately 30 seconds. The
-layers have no file of Mojang: the build deletes the server file in the
-step that makes the data report.
+The session does not use the image. The game server starts first, and at
+the same time the workflow gets the browser client and the game proxy
+from the cache. If they are not in the cache, the stages `client-files`
+and `proxy-files` of the Dockerfile make them. They have no file of
+Mojang: the build deletes the server file in the step that makes the data
+report.
 
 The status and the page reports of a session go to the branch
-`debug/play`.
+`debug/play`. The session deletes its deployment at the end.
+
+### The start page
+
+`docs/index.html` is a page with an address that does not change. Put it
+on the home screen of the tablet. It asks GitHub for the session that
+runs, waits until the game is ready, and joins with one tap. The tablet
+keeps the name and the password of the player. The page sends the
+password only to the session (a `trycloudflare.com` address).
+
+To turn it on, one time: in the repository on GitHub, Settings, Pages,
+"Deploy from a branch", branch `main`, directory `/docs`. The address is
+then `https://<owner>.github.io/<repository>/`. The page is public, as the
+page Deployments is.
+
+## A computer at home
+
+This is the best way for regular play: the game always runs, the address
+does not change, the world stays on the disk, and no other person can
+open the site. The computer needs approximately 4 GB of memory, 2 or more
+cores, and 10 GB of disk. In Proxmox, make a virtual machine with Debian.
+
+1. Install Docker (<https://docs.docker.com/engine/install/debian/>) and
+   Tailscale (<https://tailscale.com/download>). Sign in with
+   `tailscale up`.
+2. Get this repository and start the game. The first start builds the
+   image and takes some minutes:
+
+   ```
+   git clone https://github.com/sntran/minecraft
+   cd minecraft
+   docker compose -f deploy/compose.yml up -d --build
+   ```
+
+3. Give the game an https address for your own devices:
+
+   ```
+   tailscale serve --bg 8080
+   ```
+
+4. Install Tailscale on the tablet, sign in with the same account, and
+   open the address `https://<computer>.<network>.ts.net/`. Put it on the
+   home screen.
+
+An https address is necessary. With a plain address
+(`http://192.168.x.x:8080`), the browser does not permit some functions,
+and the world loads approximately two times slower (`FINDINGS.md`,
+"Fifteenth test").
+
+The start of the image with these settings was tested. The steps with
+Tailscale were not tested. For a new version: `git pull`, and the command
+of step 2 again. The world stays in the volume `data`.
 
 ## Tests
 

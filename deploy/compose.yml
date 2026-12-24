@@ -1,0 +1,25 @@
+# The game on a computer at home (deploy/README.md, "A computer at home").
+# Start: docker compose -f deploy/compose.yml up -d --build
+# The port is open only on the computer itself. "tailscale serve" gives it
+# an https address that only your own devices can open.
+services:
+  game:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: infinite
+    restart: unless-stopped
+    # The game server saves the world before it stops.
+    stop_grace_period: 90s
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - data:/data
+    environment:
+      # No password: only the devices of the private network can open the site.
+      OPEN_SITE: "1"
+      PLAYER_IDLE_TIMEOUT: "0"
+      MAX_PLAYERS: "4"
+      SERVER_JAVA_OPTS: "-Xms1G -Xmx3G"
+volumes:
+  data:

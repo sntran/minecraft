@@ -691,7 +691,7 @@ build all sections first.
 
 The changes in the page script:
 
-1. 12 seconds after a change of the world, if the world is not ready
+1. (Changed later, see the fifteenth test.) 12 seconds after a change of the world, if the world is not ready
    and the client builds fewer than 10 sections each second, the script
    sets the render distance to 2. The report has the event `distance`.
    At the next change of the world, the script sets the old distance
@@ -706,6 +706,54 @@ In the test with the new rule, the rule set the distance to 2 after 12
 seconds (6.4 sections each second), and "sos" was ready after 31
 seconds. The original game uses the graphics card for this work, and a
 budget tablet does not have this power. A test on the phone is open.
+
+## Fifteenth test: a shorter start and a faster warp
+
+The report of a session on a PC (2026-12-15, GeForce GTX 1060, 4 cores)
+and of the phone showed where the time goes. The changes and the
+measurements of 2026-12-24:
+
+| What | Before | After |
+| --- | --- | --- |
+| Play session: from the first step to "ready", with the cache | 100 s | 22 s |
+| Play session: the same, without the client in the cache | 180 s or more | 102 s |
+| From "Run workflow" to "ready" | approximately 110 s | approximately 40 s |
+| Clicks from the link to the world | 1, and a form | 0 |
+| The page until the player is in the world | not measured | 3 to 5 s |
+| Values of a new dimension (sky, fog, biome colors) | 3.9 to 10 s | 0.2 to 0.6 s |
+| "sos" in the headless browser, until it is ready | 42 s (distance 3) | 26 s |
+
+1. **The start.** The parts of the start ran one after the other, and the
+   workflow built and loaded an image of 1.6 GB. Now the parts run at the
+   same time, and the session takes the client (28 MB) and the proxy
+   (15 MB) from the cache.
+2. **The click.** The web server gives the client the configuration
+   without `allowAutoConnect`, thus the client showed its form also with
+   `autoConnect=1`. Now `layer/page/config.json` has the value.
+3. **The values of a dimension.** Each new dimension started a Java
+   program. Now one program stays. Its files are the same as before,
+   except for internal names of Java classes, which also change between
+   two runs of the old program.
+4. **The render distance.** The old rule also lowered the distance on the
+   PC with 160 frames each second. The cause of the slow load there was
+   the server: it makes approximately 10 columns of a new dimension each
+   second. The new rule uses only the work of the client: the sections
+   that wait, and the time that is left for them.
+
+The memory options of the game server do not change the time of a warp. A
+mean of five new dimensions was equal with 1 GB and the serial collector
+and with 3 GB and G1. The generator needs the processor. The dimension
+"library" is the slowest: 49 columns after 18 seconds.
+
+A plain http address (not localhost) makes the client slower. In the
+headless browser, the overworld was ready after 10 to 15 seconds with a
+secure address (4 runs), and was not ready after 16 to 20 seconds with a
+plain address (3 runs). With the same network path and a name that the
+browser treats as secure, the time was as with localhost. Thus a server
+at home needs an https address.
+
+Not tested: the new distance rule on a phone, and the setup for a
+computer at home with Tailscale.
 
 ## Tools for a test without the server
 

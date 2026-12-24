@@ -64,12 +64,13 @@
   // much geometry). The usual distance comes back at the next change of the
   // world. The server also makes a new dimension slowly (approximately 10
   // columns each second), thus only the time in which the client has work
-  // counts: from the first section, while columns wait for the client. A
-  // device with many frames each second is not slow. The limits come from
-  // tests (FINDINGS.md, "Fourteenth test" and "Fifteenth test").
+  // counts: from the first section, while sections wait for the client.
+  // After 8 seconds of work, the script computes the time that is left from
+  // the sections that wait. A device with many frames each second is not
+  // slow. The limits come from tests (FINDINGS.md, "Fourteenth test" and
+  // "Fifteenth test").
   var SLOW_CHECK_MS = 8000
-  var SLOW_SECTIONS_PER_SECOND = 8
-  var SLOW_WAITING_SECTIONS = 10
+  var SLOW_SECONDS_LEFT = 25
   var FAST_FPS = 75
   var work = null // The work of the client since the last change of the world.
   var loweredFrom = null
@@ -560,8 +561,9 @@
     var rate = Math.round((built - work.first) / (work.ms / 1000) * 10) / 10
     var fps = Math.round(work.frames / work.samples)
     var options = window.options
-    var slow = rate < SLOW_SECTIONS_PER_SECOND && waiting >= SLOW_WAITING_SECTIONS && fps < FAST_FPS
-    var data = { slow: slow, sectionsPerSecond: rate, waiting: waiting, fps: fps }
+    var secondsLeft = Math.round(waiting / Math.max(rate, 0.1))
+    var slow = secondsLeft > SLOW_SECONDS_LEFT && fps < FAST_FPS
+    var data = { slow: slow, sectionsPerSecond: rate, waiting: waiting, secondsLeft: secondsLeft, fps: fps }
     if (slow && options && options.renderDistance > 2) {
       loweredFrom = options.renderDistance
       options.renderDistance = 2

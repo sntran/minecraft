@@ -76,14 +76,14 @@ the version can not have them.
 Some dimensions, for example "sos", have many slabs, fences, panes, and
 flower pots. The client builds their sections slowly. The page script:
 
-- sets the render distance to 2 if, 12 seconds after a change of the
-  world, the world is not ready and the client builds fewer than 10
-  sections each second. At the next change of the world, it sets the
-  old distance again.
+- sets the render distance to 2 if, after 8 seconds of work, the client
+  needs more than 25 seconds for the sections that wait. A device that
+  shows 75 or more frames each second keeps its distance. At the next
+  change of the world, the script sets the old distance again.
 - turns on `autoLowerRenderDistance` of the renderer, which hides the
   far sections when the frames are slow.
 
-`FINDINGS.md` (fourteenth test) has the measurements.
+`FINDINGS.md` (fourteenth and fifteenth test) has the measurements.
 
 ## The game proxy
 

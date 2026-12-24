@@ -99,7 +99,10 @@ before the web server starts:
   performance reports, the error reports, and the music (from
   `raw.githubusercontent.com`). The settings menu can not turn them on
   again. The file also removes the lists of public servers and proxies,
-  and the GitHub and Discord buttons of the pause menu.
+  and the GitHub and Discord buttons of the pause menu. The value
+  `allowAutoConnect` permits the part `autoConnect=1` of the address: the
+  client then joins without a click, and joins again if the connection
+  ends.
 - It removes the script of a visitor statistics service
   (`cloud.umami.is`) from `dist/index.html`.
 
@@ -124,8 +127,9 @@ server. Then it changes these things in the client:
 - The light: if the dimension has no sky light and its ambient light is
   more than one half, the blocks get full light.
 
-It also shows the text "Loading the dimension ..." until the chunks are
-ready.
+It also shows the text "Loading the dimension ..." until the 9 columns
+around the player are ready. It changes the address of the resource pack
+to the site of the page, because the server does not know this address.
 
 With the direct client (`client/README.md`), the script also sends the
 generated biomes of the dimension and their colors to the mesher workers,
@@ -143,8 +147,10 @@ again.
 
 The web hook is a file for `node -r`. It adds the address
 `/dims/dim-<number>.json` to the web server of the browser client. If the
-file does not exist, the hook runs `dimdump.sh`. This takes approximately
-3 seconds for a new dimension.
+file does not exist, `dimdump.sh` makes it. The hook starts this program
+one time, when the game is ready, and keeps it. A new dimension then takes
+approximately 0.1 seconds. The hook also changes the short address `/` to
+the address that joins the game.
 
 ```sh
 node -r probe/guard.js -r layer/web-hook.js server.js --prod 8080
