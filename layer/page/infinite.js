@@ -134,7 +134,10 @@
       ready: world ? !!world.allChunksFinished : null,
       distance: window.options ? window.options.renderDistance : null,
       fps: world ? world.lastFps : null,
-      hidden: document.hidden
+      hidden: document.hidden,
+      // Before the client joins: the text on the screen, for example the
+      // step of the start that takes long.
+      screen: bot || !document.body ? undefined : document.body.innerText.replace(/\s+/g, ' ').slice(0, 100)
     })
     longestPause = 0
   }

@@ -62,7 +62,6 @@ jobs:
           echo "MINUTES=$((hours * 60))" >> "$GITHUB_ENV"
 
       - name: Get the world of the last session
-        id: world
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -70,26 +69,6 @@ jobs:
             run/dims
           key: world-${{ github.run_id }}
           restore-keys: world-
-
-      # Before 2026-12-24, the world was in a different directory. This step
-      # and the next one move it, one time.
-      - name: Get the world from the old directory
-        if: steps.world.outputs.cache-matched-key == ''
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            run/data/run/server/world
-            run/data/run/dims
-          key: world-${{ github.run_id }}
-          restore-keys: world-
-
-      - name: Move the world from the old directory
-        if: steps.world.outputs.cache-matched-key == ''
-        run: |
-          mkdir -p run/server
-          [ ! -d run/data/run/server/world ] || sudo mv run/data/run/server/world run/server/world
-          [ ! -d run/data/run/dims ] || sudo mv run/data/run/dims run/dims
-          sudo chown -R "$(id -u):$(id -g)" run
 
       # The game server starts while the next steps get the browser client.
       - name: Start the game and the tunnel
