@@ -64,8 +64,10 @@ the version can not have them.
   a biome is marked. When the colors come, the worker sends the marked
   sections back (`infiniteBiomesDirty`), and the page script builds only
   them again.
-- `build.sh` builds the workers of the renderer with the patch and puts
-  them in place of the prebuilt workers.
+- `build.sh` builds the workers of the renderer with the patches and puts
+  them in place of the prebuilt workers. It also puts the changed source
+  files of the renderer into the client, because the client compiles the
+  part that runs in the page from the source.
 - The page script (`layer/page/infinite.js`) sends the message to each
   worker when the values of a dimension arrive, and builds the marked
   sections again. It also takes the sky color and the fog from the biome where the
@@ -74,7 +76,30 @@ the version can not have them.
 ## A heavy dimension
 
 Some dimensions, for example "sos", have many slabs, fences, panes, and
-flower pots. The client builds their sections slowly. The page script:
+flower pots: millions of faces that are not full cubes ("model faces").
+`renderer-patches/model-faces.patch` makes them faster and smaller:
+
+- The worker turns the model of a block state into faces one time, not
+  again for each block (`bakedModel.ts`). It reads each cell of a section
+  from the world one time (`sectionReader.ts`).
+- Each different face (corners, texture, color) goes one time into a table,
+  a "template". A face in the world is then 16 bytes: the place, the
+  number of the template, the light, and the shade of the corners
+  (`modelQuadFormat.ts`). Before, a face used 232 bytes on the graphics
+  chip and 250 bytes in the memory.
+- The faces are in textures of 4 MB. More faces need one more texture, not
+  a copy of all the faces. An empty texture gives its memory back
+  (`modelQuadBuffer.ts`).
+- The page does not draw the sides of a section that look away from the
+  player.
+- The faces of glass and water keep the old form, because the page must
+  sort them.
+
+`renderer-patches/old-columns.patch` corrects a fault: after a quick change
+of the dimension, late results of the workers stayed in the new world as
+ghost blocks.
+
+The page script:
 
 - sets the render distance to 2 if, after 8 seconds of work, the client
   needs more than 25 seconds for the sections that wait. A device that
@@ -83,7 +108,7 @@ flower pots. The client builds their sections slowly. The page script:
 - turns on `autoLowerRenderDistance` of the renderer, which hides the
   far sections when the frames are slow.
 
-`FINDINGS.md` (fourteenth and fifteenth test) has the measurements.
+`FINDINGS.md` (fourteenth, fifteenth, and sixteenth test) has the measurements.
 
 ## The game proxy
 

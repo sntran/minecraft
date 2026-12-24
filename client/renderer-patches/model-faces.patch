@@ -1,0 +1,2514 @@
+diff --git a/src/lib/worldrendererCommon.ts b/src/lib/worldrendererCommon.ts
+index b0ce32b..e156bd6 100644
+--- a/src/lib/worldrendererCommon.ts
++++ b/src/lib/worldrendererCommon.ts
+@@ -1,4 +1,5 @@
+ /* eslint-disable guard-for-in */
++import { modelQuadTable } from '../three/modelQuadTable'
+ import { EventEmitter } from 'events'
+ import { Vec3 } from 'vec3'
+ import TypedEmitter from 'typed-emitter'
+@@ -709,6 +710,10 @@ export abstract class WorldRendererCommon<WorkerSend = any, WorkerReceive = any>
+       clientLightEditSeq?: number
+       clientLightSessionEpoch?: number
+     }
++    if (rawData.type === 'modelTemplates') {
++      modelQuadTable.add(rawData)
++      return
++    }
+     if (!this.active) return
+     if (isClientLightTraceMessage(rawData)) {
+       ingestRemoteClientLightTraceMessage(rawData)
+diff --git a/src/mesher-shared/exportedGeometryTypes.ts b/src/mesher-shared/exportedGeometryTypes.ts
+index 29bae6e..647cb5a 100644
+--- a/src/mesher-shared/exportedGeometryTypes.ts
++++ b/src/mesher-shared/exportedGeometryTypes.ts
+@@ -1,5 +1,6 @@
+ /** Shared geometry export shapes (worker bridge + main-thread viewer). */
+ 
++import type { ModelQuads } from './modelQuadFormat'
+ import { SHADER_CUBES_FORMAT_VERSION } from './shaderCubeFormat'
+ 
+ export interface ExportedSection {
+@@ -28,6 +29,7 @@ export interface ExportedSection {
+     count: number
+     formatVersion: typeof SHADER_CUBES_FORMAT_VERSION
+   }
++  modelQuads?: ModelQuads
+   visibilitySet?: number
+ }
+ 
+diff --git a/src/mesher-shared/modelQuadFormat.ts b/src/mesher-shared/modelQuadFormat.ts
+new file mode 100644
+index 0000000..5c597c9
+--- /dev/null
++++ b/src/mesher-shared/modelQuadFormat.ts
+@@ -0,0 +1,69 @@
++// 20w14infinite: the compact form of the faces of the models (all the blocks
++// that are not full cubes, and the cubes with a color of a generated biome).
++//
++// A dimension of this snapshot can have millions of these faces. As usual
++// vertices, one face needs 232 bytes on the GPU and 250 bytes in memory.
++// Here, each different face goes one time into a table (a "template"), and a
++// face in the world is 4 numbers of 32 bits: 16 bytes.
++//
++//   word 0: x, y, z in the section (3 x 4 bits), number of the template (20 bits)
++//   word 1: sky light of the 4 corners (4 x 6 bits), shade of the 4 corners (4 x 2 bits)
++//   word 2: block light of the 4 corners (4 x 6 bits), y of the section + 4 (5 bits)
++//   word 3: x and z of the section, the low 16 bits of each
++//
++// The faces of a section are in 7 groups, by the side where they look:
++// west, down, north, no exact side, south, up, east. The page skips the groups
++// that look away from the camera. In this order, the groups that the camera
++// can see are most often adjacent.
++//
++// The light of a corner is the mean of 4 cells with 16 levels, thus a
++// multiple of 1/60. 6 bits keep it without a loss.
++
++/** The numbers of one template: for each of the 4 corners x, y, z, u, v, red, green, blue. */
++export const TEMPLATE_FLOATS = 32
++/** For one worker. A dimension with all the blocks needs 27,000. After that, a worker gives usual vertices. */
++export const MAX_WORKER_TEMPLATES = 1 << 16
++/** For the page: a texture with 4096 rows. */
++export const MAX_TEMPLATES = 1 << 19
++export const LIGHT_STEPS = 60
++/** The number of the words of one face. */
++export const FACE_WORDS = 4
++/** The faces of a section fill full rows of a texture with this width; empty faces are at the end. */
++export const ROW_FACES = 256
++
++export type ModelQuads = {
++  words: Uint32Array<ArrayBuffer>
++  count: number
++  /** The number of faces in each group. */
++  groups: number[]
++  /** The table of the worker that made the faces; undefined after the numbers of the page are in place. */
++  table?: string
++}
++
++export type ModelTemplates = {
++  type: 'modelTemplates'
++  table: string
++  /** The number of the first template in `data`. */
++  first: number
++  data: Float32Array
++}
++
++export const GROUPS = 7
++export const GROUP_OTHER = 3
++
++/** The group of a face, from its first 3 corners (x, y, z of each). */
++export function groupOf (c: ArrayLike<number>): number {
++  const ax = c[3]! - c[0]!; const ay = c[4]! - c[1]!; const az = c[5]! - c[2]!
++  const bx = c[6]! - c[0]!; const by = c[7]! - c[1]!; const bz = c[8]! - c[2]!
++  const x = ay * bz - az * by; const y = az * bx - ax * bz; const z = ax * by - ay * bx
++  const near = 1e-6 * (Math.abs(x) + Math.abs(y) + Math.abs(z))
++  const isX = Math.abs(x) > near; const isY = Math.abs(y) > near; const isZ = Math.abs(z) > near
++  if (Number(isX) + Number(isY) + Number(isZ) !== 1) return GROUP_OTHER
++  if (isX) return x < 0 ? 0 : 6
++  if (isY) return y < 0 ? 1 : 5
++  return z < 0 ? 2 : 4
++}
++
++export function packLight (value: number): number {
++  return value >= 1 ? LIGHT_STEPS : value > 0 ? Math.round(value * LIGHT_STEPS) : 0
++}
+diff --git a/src/mesher-shared/shared.ts b/src/mesher-shared/shared.ts
+index ef87a08..d2f6786 100644
+--- a/src/mesher-shared/shared.ts
++++ b/src/mesher-shared/shared.ts
+@@ -1,3 +1,4 @@
++import type { ModelQuads } from './modelQuadFormat'
+ import { BlockType } from '../playground/shared'
+ import { SHADER_CUBES_FORMAT_VERSION } from './shaderCubeFormat'
+ 
+@@ -80,6 +81,8 @@ export type MesherGeometryOutput = {
+     count: number
+     formatVersion: typeof SHADER_CUBES_FORMAT_VERSION
+   }
++  /** The faces of the models in the compact form (modelQuadFormat.ts). */
++  modelQuads?: ModelQuads
+   /** Packed VisibilitySet (36 bits) for section occlusion / smart cull. */
+   visibilitySet?: number
+ }
+diff --git a/src/mesher-shared/world.ts b/src/mesher-shared/world.ts
+index 36601f9..46ae8df 100644
+--- a/src/mesher-shared/world.ts
++++ b/src/mesher-shared/world.ts
+@@ -10,7 +10,7 @@ import { defaultMesherConfig, CustomBlockModels, BlockStateModelInfo, getBlockAs
+ import { INVISIBLE_BLOCKS } from './worldConstants'
+ import { buildRotationMatrix, elemFaces, matmul3, matmulmat3, vecadd3, vecsub3 } from './modelsGeometryCommon'
+ 
+-const ignoreAoBlocks = Object.keys(moreBlockDataGeneratedJson.noOcclusions)
++const ignoreAoBlocks = new Set(Object.keys(moreBlockDataGeneratedJson.noOcclusions))
+ 
+ export function worldColumnKey(x, z) {
+   return `${x},${z}`
+@@ -65,6 +65,16 @@ function pendingBiome (id: number, plains: any) {
+   return (pendingBiomes[id] ??= { ...plains, id, name: `_pending:${id}` })
+ }
+ 
++// The position in the column for the reads of getBlock and getChannelLightNorm.
++// The column does not keep it.
++const localPos = new Vec3(0, 0, 0)
++function setLocalPos (pos: Vec3) {
++  localPos.x = Math.floor(pos.x) & 15
++  localPos.y = Math.floor(pos.y)
++  localPos.z = Math.floor(pos.z) & 15
++  return localPos
++}
++
+ export class World {
+   config = defaultMesherConfig
+   Chunk: typeof import('prismarine-chunk/types/index').PCChunk
+@@ -77,6 +87,11 @@ export class World {
+   sentBlockStateModels = new Set<string>()
+   blockStateModelInfo = new Map<string, BlockStateModelInfo>()
+ 
++  // The column of the last read. Most reads are in the same column.
++  private lastX = NaN
++  private lastZ = NaN
++  private lastColumn: import('prismarine-chunk/types/index').PCChunk | undefined
++
+   constructor(version) {
+     this.Chunk = Chunks(version) as any
+     this.biomeCache = mcData(version).biomes
+@@ -89,7 +104,7 @@ export class World {
+     if (!this.config.enableLighting) return { block: 0, sky: 1 }
+     const column = this.getColumnByPos(pos)
+     if (!column || !hasChunkSection(column, pos)) return { block: 0, sky: 1 }
+-    const loc = posInChunk(pos)
++    const loc = setLocalPos(pos)
+     return {
+       block: Math.min(15, column.getBlockLight(loc) + 2) / 15,
+       sky: Math.min(15, column.getSkyLight(loc) + 2) / 15
+@@ -128,11 +143,13 @@ export class World {
+ 
+   addColumn(x, z, json) {
+     const chunk = this.Chunk.fromJson(json)
++    this.lastX = NaN
+     this.columns[worldColumnKey(x, z)] = chunk as any
+     return chunk
+   }
+ 
+   removeColumn(x, z) {
++    this.lastX = NaN
+     delete this.columns[worldColumnKey(x, z)]
+   }
+ 
+@@ -154,24 +171,32 @@ export class World {
+   }
+ 
+   getColumnByPos(pos: Vec3) {
+-    return this.getColumn(Math.floor(pos.x / 16) * 16, Math.floor(pos.z / 16) * 16)
++    const x = Math.floor(pos.x / 16) * 16
++    const z = Math.floor(pos.z / 16) * 16
++    if (x !== this.lastX || z !== this.lastZ) {
++      this.lastColumn = this.getColumn(x, z)
++      this.lastX = x
++      this.lastZ = z
++    }
++    return this.lastColumn as import('prismarine-chunk/types/index').PCChunk
+   }
+ 
+   getBlock(pos: Vec3, blockProvider?: WorldBlockProvider, attr?: { hadErrors?: boolean }): WorldBlock | null {
+     // for easier testing
+     if (!(pos instanceof Vec3)) pos = new Vec3(...(pos as [number, number, number]))
+-    const chunkKey = worldColumnKey(Math.floor(pos.x / 16) * 16, Math.floor(pos.z / 16) * 16)
+-    const modelOverride = this.customBlockModels.get(chunkKey)?.[getBlockPosKey(pos)]
++    const modelOverride = this.customBlockModels.size === 0
++      ? undefined
++      : this.customBlockModels.get(worldColumnKey(Math.floor(pos.x / 16) * 16, Math.floor(pos.z / 16) * 16))?.[getBlockPosKey(pos)]
+ 
+-    const column = this.columns[chunkKey]
++    const column = this.getColumnByPos(pos)
+     // null column means chunk not loaded
+     if (!column) return null
+ 
+-    const loc = pos.floored()
+-    const locInChunk = posInChunk(loc)
++    const locInChunk = setLocalPos(pos)
+     const stateId = column.getBlockStateId(locInChunk)
+ 
+-    const cacheKey = getBlockAssetsCacheKey(stateId, modelOverride)
++    // A number is a much faster key than its text.
++    const cacheKey = modelOverride ? getBlockAssetsCacheKey(stateId, modelOverride) : stateId
+ 
+     if (!this.blockCache[cacheKey]) {
+       const b = column.getBlock(locInChunk) as unknown as WorldBlock
+@@ -245,9 +270,10 @@ export class World {
+         )!
+ 
+         // Track block state model info
+-        if (!this.sentBlockStateModels.has(cacheKey)) {
+-          this.blockStateModelInfo.set(cacheKey, {
+-            cacheKey,
++        const infoKey = String(cacheKey)
++        if (!this.sentBlockStateModels.has(infoKey)) {
++          this.blockStateModelInfo.set(infoKey, {
++            cacheKey: infoKey,
+             issues,
+             modelNames: resolvedModelNames,
+             conditions: resolvedConditions
+@@ -285,8 +311,13 @@ export class World {
+     return block
+   }
+ 
++  /** The state number of a block, or undefined if its column is not loaded. */
++  getStateId (pos: Vec3): number | undefined {
++    return this.getColumnByPos(pos)?.getBlockStateId(setLocalPos(pos))
++  }
++
+   shouldMakeAo(block: WorldBlock | null) {
+-    return block?.isCube && !ignoreAoBlocks.includes(block.name) && block.boundingBox !== 'empty'
++    return block?.isCube && !ignoreAoBlocks.has(block.name) && block.boundingBox !== 'empty'
+   }
+ }
+ 
+diff --git a/src/three/chunkMeshManager.ts b/src/three/chunkMeshManager.ts
+index 57c2f42..6b1e0e8 100644
+--- a/src/three/chunkMeshManager.ts
++++ b/src/three/chunkMeshManager.ts
+@@ -23,6 +23,9 @@ import {
+ } from './shaders/legacyBlockShader'
+ import { sectionIntersectsFrustum, setupLegacySectionMatrix, updateLegacySectionCullState } from './legacySectionCull'
+ import { GlobalBlockBuffer } from './globalBlockBuffer'
++import { modelQuadTable } from './modelQuadTable'
++import { ModelQuadBuffer, type ModelDrawSpan } from './modelQuadBuffer'
++import { createModelQuadMaterial } from './shaders/modelQuadShader'
+ import { buildVisibleCubeSpans } from './cubeDrawSpans'
+ import { GlobalLegacyBuffer, type LegacySectionGeometry, type VisibleSectionSpan } from './globalLegacyBuffer'
+ import { computeShaderSectionRaycastAabb, type ShaderSectionRaycastEntry } from './sectionRaycastAabb'
+@@ -159,6 +162,9 @@ export class ChunkMeshManager {
+   private _blendSortPosInitialized = false
+   /** One instanced mesh for all shader-cube faces (single draw call). */
+   globalBlockBuffer: GlobalBlockBuffer | null = null
++  /** The compact faces of the models (mesher-shared/modelQuadFormat.ts). */
++  modelQuadBuffer: ModelQuadBuffer | null = null
++  private modelQuadMaterial: THREE.ShaderMaterial | null = null
+   globalLegacyBuffer: GlobalLegacyBuffer | null = null
+   globalLegacyBlendBuffer: GlobalLegacyBuffer | null = null
+   /** Tight world AABBs for shader-cube frustum culling (section centers). */
+@@ -226,7 +232,7 @@ export class ChunkMeshManager {
+     if (geometryData.positions.length > 0) return true
+     if ((geometryData.blend?.positions.length ?? 0) > 0) return true
+     if (!this.isShaderCubesGpuEnabled()) return false
+-    return (geometryData.shaderCubes?.count ?? 0) > 0
++    return (geometryData.shaderCubes?.count ?? 0) > 0 || (geometryData.modelQuads?.count ?? 0) > 0
+   }
+ 
+   isShaderCubesGpuEnabled(): boolean {
+@@ -260,6 +266,10 @@ export class ChunkMeshManager {
+       this.globalLegacyShaderMaterial.uniforms.u_atlas.value = atlas
+       this.globalLegacyShaderMaterial.needsUpdate = true
+     }
++    if (this.modelQuadMaterial) {
++      this.modelQuadMaterial.uniforms.u_atlas.value = atlas
++      this.modelQuadMaterial.needsUpdate = true
++    }
+     if (this.globalLegacyBlendShaderMaterial) {
+       this.globalLegacyBlendShaderMaterial.uniforms.u_atlas.value = atlas
+       this.globalLegacyBlendShaderMaterial.needsUpdate = true
+@@ -272,6 +282,7 @@ export class ChunkMeshManager {
+     if (cube) setCubeSkyLevel(cube, value)
+     if (this.legacyShaderMaterial) setLegacySkyLevel(this.legacyShaderMaterial, value)
+     if (this.globalLegacyShaderMaterial) setLegacySkyLevel(this.globalLegacyShaderMaterial, value)
++    if (this.modelQuadMaterial) setLegacySkyLevel(this.modelQuadMaterial, value)
+     if (this.globalLegacyBlendShaderMaterial) setLegacySkyLevel(this.globalLegacyBlendShaderMaterial, value)
+     this.blockEntityLightRegistry.setSkyLevel(value)
+     this.worldRenderer.entityLightController?.setSkyLevel(value)
+@@ -288,6 +299,7 @@ export class ChunkMeshManager {
+   setShadingTheme(theme: 'vanilla' | 'high-contrast', cardinalLight: string): void {
+     const cube = this.cubeShaderMaterial ?? (this.isShaderCubesGpuEnabled() ? this.getCubeShaderMaterial() : null)
+     if (cube) setCubeShadingTheme(cube, theme, cardinalLight)
++    if (this.modelQuadMaterial) setCubeShadingTheme(this.modelQuadMaterial, theme, cardinalLight)
+   }
+ 
+   /** Vanilla-like lightmap curve params (live tuning via window.setBlockLightmap). */
+@@ -296,6 +308,7 @@ export class ChunkMeshManager {
+     if (cube) setCubeLightmapParams(cube, params)
+     if (this.legacyShaderMaterial) setLegacyLightmapParams(this.legacyShaderMaterial, params)
+     if (this.globalLegacyShaderMaterial) setLegacyLightmapParams(this.globalLegacyShaderMaterial, params)
++    if (this.modelQuadMaterial) setLegacyLightmapParams(this.modelQuadMaterial, params)
+     if (this.globalLegacyBlendShaderMaterial) setLegacyLightmapParams(this.globalLegacyBlendShaderMaterial, params)
+     this.blockEntityLightRegistry.setLightmapParams(params)
+     this.worldRenderer.entityLightController?.setLightmapParams(params)
+@@ -327,6 +340,26 @@ export class ChunkMeshManager {
+     return this.globalLegacyBuffer
+   }
+ 
++  private getModelQuadBuffer(): ModelQuadBuffer {
++    if (!this.modelQuadBuffer) {
++      this.modelQuadMaterial = createModelQuadMaterial()
++      this.worldRenderer.blockEffects.register(this.modelQuadMaterial, 'legacy')
++      this.syncLegacyShaderUniforms()
++      const cfg = this.worldRenderer.worldRendererConfig
++      setCubeShadingTheme(this.modelQuadMaterial, cfg.shadingTheme, cfg.cardinalLight)
++      setLegacySkyLevel(this.modelQuadMaterial, this.getSkyLevel())
++      setLegacyLightmapParams(this.modelQuadMaterial, this.getLightmapParams())
++      this.syncModelQuadTable()
++      this.modelQuadBuffer = new ModelQuadBuffer(this.modelQuadMaterial, this.scene)
++    }
++    return this.modelQuadBuffer
++  }
++
++  /** The table gets a new texture when it grows. */
++  syncModelQuadTable(): void {
++    if (this.modelQuadMaterial) this.modelQuadMaterial.uniforms.u_templates!.value = modelQuadTable.getTexture()
++  }
++
+   private getGlobalLegacyBlendShaderMaterial(): THREE.ShaderMaterial {
+     if (!this.globalLegacyBlendShaderMaterial) {
+       this.globalLegacyBlendShaderMaterial = createGlobalLegacyBlendMaterial()
+@@ -548,6 +581,7 @@ export class ChunkMeshManager {
+     const opaqueBuf = this.globalLegacyBuffer
+     const blendBuf = this.globalLegacyBlendBuffer
+     const gb = this.globalBlockBuffer
++    const models = this.modelQuadBuffer
+ 
+     // sections still fading in (plain chunk fade) leave the opaque terrain pass for the blended fade pass
+     const effects = this.worldRenderer.blockEffects
+@@ -561,6 +595,7 @@ export class ChunkMeshManager {
+     }
+     const legacyFading: VisibleSectionSpan[] = []
+     const cubeFading: VisibleSectionSpan[] = []
++    const modelFading: VisibleSectionSpan[] = []
+ 
+     const opaqueKeys: string[] = []
+     const opaqueVisible: VisibleSectionSpan[] = []
+@@ -622,6 +657,24 @@ export class ChunkMeshManager {
+       })
+     }
+     cubeVisibleKeys.sort()
++
++    const modelVisibleKeys: string[] = []
++    const modelSpans: ModelDrawSpan[] = []
++    if (models) {
++      // The nearest sections first: then the GPU does not paint what they hide.
++      visible.sort((a, b) => a.distSq - b.distSq)
++      for (const entry of visible) {
++        if (!models.hasSection(entry.key)) continue
++        modelVisibleKeys.push(entry.key)
++        if (isFading(entry.key)) {
++          modelFading.push(entry)
++          continue
++        }
++        const { worldX, worldY, worldZ } = this.sectionObjects[entry.key]!
++        models.addSpans(modelSpans, entry.key, { x: cameraWorldX - worldX!, y: cameraWorldY - (worldY ?? 0), z: cameraWorldZ - (worldZ ?? 0) })
++      }
++      modelVisibleKeys.sort()
++    }
+     this._fadeRecheckAtMs = minFadeLeft === Infinity ? Infinity : fadeNowMs + minFadeLeft * 1000
+ 
+     const occlusionFp = smartCull ? String(this.sectionOcclusionCull.getVersion()) : 'off'
+@@ -629,6 +682,10 @@ export class ChunkMeshManager {
+       opaqueKeys.join(','),
+       blendKeys.join(','),
+       cubeVisibleKeys.join(','),
++      modelVisibleKeys.join(','),
++      modelSpans.map(span => `${span.first}+${span.count}`).join(','),
++      models?.getVersion() ?? 0,
++      modelFading.map(e => e.key).join(','),
+       occlusionFp,
+       applyOcclusionFilter ? '1' : '0',
+       opaqueBuf?.getLayoutVersion() ?? 0,
+@@ -661,9 +718,13 @@ export class ChunkMeshManager {
+       gb.setVisibleSpans(spans)
+     }
+ 
+-    if (legacyFading.length > 0 || cubeFading.length > 0) {
++    if (models) {
++      models.setVisibleSpans(modelSpans)
++    }
++
++    if (legacyFading.length > 0 || cubeFading.length > 0 || modelFading.length > 0) {
+       this.sectionFadePass ??= effects ? new SectionFadePass(this.scene, effects) : null
+-      this.sectionFadePass?.update(gb, cubeFading, opaqueBuf, legacyFading)
++      this.sectionFadePass?.update(gb, cubeFading, opaqueBuf, legacyFading, models, modelFading)
+     } else {
+       this.sectionFadePass?.clear()
+     }
+@@ -724,7 +785,8 @@ export class ChunkMeshManager {
+       bl?.getLayoutVersion() ?? 0,
+       bl?.getUploadEpoch() ?? 0,
+       b?.getLayoutVersion() ?? 0,
+-      b?.getUploadEpoch() ?? 0
++      b?.getUploadEpoch() ?? 0,
++      this.modelQuadBuffer?.getVersion() ?? 0
+     ].join('|')
+   }
+ 
+@@ -746,6 +808,7 @@ export class ChunkMeshManager {
+   }
+ 
+   hasPendingBufferWork(): boolean {
++    if (this.modelQuadBuffer?.hasPendingUploads()) return true
+     const buffers = [this.globalLegacyBuffer, this.globalLegacyBlendBuffer, this.globalBlockBuffer]
+     return buffers.some(b => b != null && (b.hasPendingUploads() || b.hasPendingReplace() || b.getPendingMove() != null))
+   }
+@@ -902,8 +965,10 @@ export class ChunkMeshManager {
+     const willAddOpaqueGlobal = hasOpaque
+     const willAddBlendGlobal = hasBlend
+     const willAddCubeGlobal = hasShader && !!shaderData
++    const modelData = geometryData.modelQuads
++    const hasModels = (modelData?.count ?? 0) > 0
+ 
+-    if (!hasLegacy && !hasShader) {
++    if (!hasLegacy && !hasShader && !hasModels) {
+       this.releaseSection(sectionKey)
+       return null
+     }
+@@ -917,10 +982,11 @@ export class ChunkMeshManager {
+ 
+     if (wasRemesh) {
+       if (!willAddCubeGlobal) this.globalBlockBuffer?.removeSection(sectionKey)
++      if (!hasModels) this.modelQuadBuffer?.removeSection(sectionKey)
+       if (!willAddOpaqueGlobal) this.globalLegacyBuffer?.removeSection(sectionKey)
+       if (!willAddBlendGlobal) this.globalLegacyBlendBuffer?.removeSection(sectionKey)
+       if (!(hasShader && shaderData)) this.unregisterShaderSectionRaycastBox(sectionKey)
+-      if (!willAddOpaqueGlobal && !willAddBlendGlobal) this.maybeUnregisterLegacyCullSection(sectionKey)
++      if (!willAddOpaqueGlobal && !willAddBlendGlobal && !hasModels) this.maybeUnregisterLegacyCullSection(sectionKey)
+     }
+ 
+     if (!hasBlend) {
+@@ -976,6 +1042,12 @@ export class ChunkMeshManager {
+       this.getGlobalBlockBuffer()?.addSection(sectionKey, shaderData.words, shaderData.count)
+     }
+ 
++    if (hasModels && modelData) {
++      modelQuadTable.resolve(modelData)
++      this.getModelQuadBuffer().addSection(sectionKey, modelData)
++      this.registerLegacyCullSection(sectionKey, geometryData.sx, geometryData.sy, geometryData.sz)
++    }
++
+     sectionObject = new THREE.Group() as SectionObject
+     if (legacyMesh) {
+       sectionObject.add(legacyMesh)
+@@ -995,6 +1067,7 @@ export class ChunkMeshManager {
+     if (hasShader && shaderData) {
+       tilesCount += shaderData.count
+     }
++    tilesCount += modelData?.count ?? 0
+     sectionObject.tilesCount = tilesCount
+     sectionObject.hasBlendMesh = hasBlendMesh
+     sectionObject.blocksCount = geometryData.blocksCount
+@@ -1223,6 +1296,7 @@ export class ChunkMeshManager {
+       }
+       if (!opts?.forRemesh) {
+         this.globalBlockBuffer?.removeSection(sectionKey)
++        this.modelQuadBuffer?.removeSection(sectionKey)
+         this.globalLegacyBuffer?.removeSection(sectionKey)
+         this.globalLegacyBlendBuffer?.removeSection(sectionKey)
+         this.maybeUnregisterLegacyCullSection(sectionKey)
+@@ -1562,15 +1636,20 @@ export class ChunkMeshManager {
+     this._fadeRecheckAtMs = Infinity
+     this.globalBlockBuffer?.dispose()
+     this.globalBlockBuffer = null
++    this.modelQuadBuffer?.dispose()
++    this.modelQuadBuffer = null
++    modelQuadTable.clear()
+     this.globalLegacyBuffer?.dispose()
+     this.globalLegacyBuffer = null
+     this.globalLegacyBlendBuffer?.dispose()
+     this.globalLegacyBlendBuffer = null
+-    for (const material of [this.cubeShaderMaterial, this.legacyShaderMaterial, this.globalLegacyShaderMaterial, this.globalLegacyBlendShaderMaterial]) {
++    for (const material of [this.modelQuadMaterial, this.cubeShaderMaterial, this.legacyShaderMaterial, this.globalLegacyShaderMaterial, this.globalLegacyBlendShaderMaterial]) {
+       if (material) this.worldRenderer.blockEffects.unregister(material)
+     }
+     this.cubeShaderMaterial?.dispose()
+     this.cubeShaderMaterial = null
++    this.modelQuadMaterial?.dispose()
++    this.modelQuadMaterial = null
+     this.legacyShaderMaterial?.dispose()
+     this.legacyShaderMaterial = null
+     this.globalLegacyShaderMaterial?.dispose()
+diff --git a/src/three/modelQuadBuffer.ts b/src/three/modelQuadBuffer.ts
+new file mode 100644
+index 0000000..c6f76d6
+--- /dev/null
++++ b/src/three/modelQuadBuffer.ts
+@@ -0,0 +1,323 @@
++import * as THREE from 'three'
++import { FACE_WORDS, ROW_FACES, type ModelQuads } from '../mesher-shared/modelQuadFormat'
++import { computeSectionOriginRel } from './shaders/cubeBlockShader'
++import { computeCameraRelativeUniforms, type RenderOrigin } from './shaders/legacyBlockShader'
++
++// 20w14infinite: holds and draws the compact model faces of the world
++// (mesher-shared/modelQuadFormat.ts).
++//
++// The faces are in textures ("pages") of 4 MB. A section uses full rows of a
++// page. More faces need one more page, thus no copy and no new upload; an empty
++// page gives its memory back. The vertex shader reads the faces from the page.
++// One short list of indices is sufficient for all the faces. This is faster on
++// a small GPU than one instance for each face.
++
++const PAGE_ROWS = 1024
++const PAGE_FACES = PAGE_ROWS * ROW_FACES
++/** The index 65535 has a special function in WebGL. */
++const MAX_DRAW_FACES = 16_383
++/** 1 MB for each frame. A section goes complete. */
++const UPLOAD_FACES_PER_FRAME = 65_536
++/** Half of a section, and 1 block more: a model can be larger than its block. */
++const REACH = 9
++/** One more draw costs more than the corners of this number of faces. */
++const MIN_GAP = 128
++
++type Page = { texture: WebGLTexture; free: Array<{ row: number; rows: number }> }
++type Part = { page: Page; row: number; rows: number }
++type Placed = { parts: Part[]; count: number; groups: number[] }
++type Section = { quads: ModelQuads; placed: Placed | null }
++type Program = { program: WebGLProgram; faces: WebGLUniformLocation | null; firstFace: WebGLUniformLocation | null }
++
++/** Faces of one page. */
++export type ModelDrawSpan = { page: Page; first: number; count: number }
++
++/**
++ * The parts of a section that the camera can see, as pairs of first face and
++ * number of faces. `x`, `y`, `z` give the camera from the center of the section.
++ * A face that looks to the east shows only if the camera is not west of all the
++ * faces of the section, and so on.
++ */
++export function visibleGroups (groups: number[], x: number, y: number, z: number): Array<[number, number]> {
++  const shows = [x < REACH, y < REACH, z < REACH, true, z > -REACH, y > -REACH, x > -REACH]
++  const ranges: Array<[number, number]> = []
++  let first = 0
++  for (const [group, count] of groups.entries()) {
++    if (count > 0 && shows[group]) {
++      const last = ranges.at(-1)
++      if (last && first - last[0] - last[1] < MIN_GAP) last[1] = first + count - last[0]
++      else ranges.push([first, count])
++    }
++    first += count
++  }
++  return ranges
++}
++
++export class ModelQuadBuffer {
++  readonly mesh: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>
++  private readonly sections = new Map<string, Section>()
++  private readonly pending = new Set<string>()
++  private pages: Page[] = []
++  private version = 0
++  private visibleSpans: ModelDrawSpan[] = []
++  private gl: WebGL2RenderingContext | null = null
++  private vao: WebGLVertexArrayObject | null = null
++  private indexBuffer: WebGLBuffer | null = null
++  private program: Program | null = null
++  private readonly restore = () => { this.contextRestored() }
++
++  constructor (material: THREE.ShaderMaterial, scene: THREE.Object3D) {
++    // three.js binds the material and draws nothing (no instances). The draws are in onAfterRender.
++    const geometry = new THREE.InstancedBufferGeometry()
++    geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(9), 3))
++    geometry.instanceCount = 0
++    this.mesh = new THREE.Mesh(geometry, material)
++    this.mesh.name = 'modelQuads'
++    this.mesh.frustumCulled = false
++    this.mesh.matrixAutoUpdate = false
++    this.mesh.onAfterRender = (renderer, _scene, _camera, _geometry, used) => {
++      this.drawSpans(renderer, used as THREE.ShaderMaterial, this.visibleSpans)
++    }
++    scene.add(this.mesh)
++  }
++
++  addSection (key: string, quads: ModelQuads): void {
++    const section = this.sections.get(key)
++    // The page shows the old faces until the new ones are on the GPU.
++    if (section) section.quads = quads
++    else this.sections.set(key, { quads, placed: null })
++    this.pending.add(key)
++    this.version++
++  }
++
++  removeSection (key: string): void {
++    const section = this.sections.get(key)
++    if (!section) return
++    if (section.placed) this.release(section.placed)
++    this.sections.delete(key)
++    this.pending.delete(key)
++    this.version++
++  }
++
++  hasSection (key: string): boolean {
++    return this.sections.has(key)
++  }
++
++  hasPendingUploads (): boolean {
++    return this.pending.size > 0
++  }
++
++  /** Changes each time the faces or their places change. */
++  getVersion (): number {
++    return this.version
++  }
++
++  getFaceCount (): number {
++    let faces = 0
++    for (const { quads } of this.sections.values()) faces += quads.count
++    return faces
++  }
++
++  getMemoryBytes (): number {
++    return this.pages.length * PAGE_FACES * FACE_WORDS * 4
++  }
++
++  setVisibleSpans (spans: ModelDrawSpan[]): void {
++    this.visibleSpans = spans
++  }
++
++  getVisibleSpans (): readonly ModelDrawSpan[] {
++    return this.visibleSpans
++  }
++
++  getVisibleFaceCount (): number {
++    return this.visibleSpans.reduce((sum, span) => sum + span.count, 0)
++  }
++
++  /** Add the spans of a section; with a camera position, only the parts that it can see. */
++  addSpans (spans: ModelDrawSpan[], key: string, camera?: { x: number; y: number; z: number }): void {
++    const placed = this.sections.get(key)?.placed
++    if (!placed) return
++    const ranges = camera ? visibleGroups(placed.groups, camera.x, camera.y, camera.z) : [[0, placed.count] as const]
++    for (const [first, count] of ranges) {
++      let partFirst = 0
++      for (const part of placed.parts) {
++        const from = Math.max(first, partFirst)
++        const to = Math.min(first + count, partFirst + part.rows * ROW_FACES)
++        if (from < to) spans.push({ page: part.page, first: part.row * ROW_FACES + from - partFirst, count: to - from })
++        partFirst += part.rows * ROW_FACES
++      }
++    }
++  }
++
++  collectSectionSpans (include: (key: string) => boolean): ModelDrawSpan[] {
++    const spans: ModelDrawSpan[] = []
++    for (const key of this.sections.keys()) if (include(key)) this.addSpans(spans, key)
++    return spans
++  }
++
++  setCameraOrigin (renderOrigin: RenderOrigin, x: number, y: number, z: number): void {
++    const { uniforms } = this.mesh.material
++    const { originDelta, cameraOriginFrac } = computeCameraRelativeUniforms(renderOrigin, x, y, z)
++    uniforms.u_originDelta!.value.copy(originDelta)
++    uniforms.u_cameraOriginFrac!.value.copy(cameraOriginFrac)
++    uniforms.u_sectionOriginRel!.value.copy(computeSectionOriginRel(renderOrigin))
++  }
++
++  /** One time for each frame, before the draws: put the new faces on the GPU. */
++  upload (renderer: THREE.WebGLRenderer): void {
++    if (this.pending.size === 0) return
++    const gl = this.prepare(renderer)
++    if (gl.isContextLost()) return
++    const { state } = renderer
++    state.activeTexture(gl.TEXTURE0 + this.unit(renderer))
++    const settings: Array<[number, number | boolean]> = [
++      [gl.UNPACK_ALIGNMENT, 4], [gl.UNPACK_FLIP_Y_WEBGL, false], [gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false],
++      [gl.UNPACK_ROW_LENGTH, 0], [gl.UNPACK_SKIP_PIXELS, 0], [gl.UNPACK_SKIP_ROWS, 0]
++    ]
++    // Not in the types of this version of three.js. It keeps a copy of these settings.
++    const { pixelStorei } = state as unknown as { pixelStorei: (name: number, value: number | boolean) => void }
++    for (const [name, value] of settings) pixelStorei(name, value)
++    gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null)
++    let faces = 0
++    for (const key of this.pending) {
++      const section = this.sections.get(key)!
++      const { words, count, groups } = section.quads
++      if (faces > 0 && faces + count > UPLOAD_FACES_PER_FRAME) break
++      faces += count
++      const old = section.placed
++      const parts = this.place(gl, state, Math.ceil(count / ROW_FACES))
++      let from = 0
++      for (const { page, row, rows } of parts) {
++        state.bindTexture(gl.TEXTURE_2D, page.texture)
++        const to = from + rows * ROW_FACES * FACE_WORDS
++        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, row, ROW_FACES, rows, gl.RGBA_INTEGER, gl.UNSIGNED_INT, words.subarray(from, to))
++        from = to
++      }
++      section.placed = { parts, count, groups }
++      if (old) this.release(old)
++      this.pending.delete(key)
++    }
++    state.unbindTexture()
++    this.version++
++  }
++
++  /** Draw with the program that three.js just bound: call it from onAfterRender of a mesh with the geometry of this buffer. */
++  drawSpans (renderer: THREE.WebGLRenderer, material: THREE.ShaderMaterial, spans: readonly ModelDrawSpan[]): void {
++    if (spans.length === 0) return
++    const gl = this.prepare(renderer)
++    const { program } = (renderer.properties.get(material) as { currentProgram: { program: WebGLProgram } }).currentProgram
++    if (this.program?.program !== program) {
++      this.program = { program, faces: gl.getUniformLocation(program, 'u_faces'), firstFace: gl.getUniformLocation(program, 'u_firstFace') }
++    }
++    const { state } = renderer
++    const unit = this.unit(renderer)
++    gl.uniform1i(this.program.faces, unit)
++    state.activeTexture(gl.TEXTURE0 + unit)
++    const previous = gl.getParameter(gl.VERTEX_ARRAY_BINDING) as WebGLVertexArrayObject | null
++    gl.bindVertexArray(this.vao)
++    for (const { page, first, count } of spans) {
++      state.bindTexture(gl.TEXTURE_2D, page.texture)
++      for (let done = 0; done < count; done += MAX_DRAW_FACES) {
++        gl.uniform1i(this.program.firstFace, first + done)
++        gl.drawElements(gl.TRIANGLES, Math.min(count - done, MAX_DRAW_FACES) * 6, gl.UNSIGNED_SHORT, 0)
++      }
++    }
++    gl.bindVertexArray(previous)
++    // An integer texture must not stay where three.js can use it with a usual sampler.
++    state.unbindTexture()
++  }
++
++  dispose (): void {
++    this.mesh.parent?.remove(this.mesh)
++    this.mesh.geometry.dispose()
++    this.sections.clear()
++    this.pending.clear()
++    this.visibleSpans = []
++    if (!this.gl) return
++    this.gl.canvas.removeEventListener('webglcontextrestored', this.restore)
++    for (const page of this.pages) this.gl.deleteTexture(page.texture)
++    this.gl.deleteVertexArray(this.vao)
++    this.gl.deleteBuffer(this.indexBuffer)
++    this.pages = []
++    this.gl = null
++  }
++
++  private unit (renderer: THREE.WebGLRenderer): number {
++    return renderer.capabilities.maxTextures - 1
++  }
++
++  private prepare (renderer: THREE.WebGLRenderer): WebGL2RenderingContext {
++    if (this.gl) return this.gl
++    const gl = this.gl = renderer.getContext() as WebGL2RenderingContext
++    gl.canvas.addEventListener('webglcontextrestored', this.restore)
++    const indices = new Uint16Array(MAX_DRAW_FACES * 6)
++    for (let face = 0; face < MAX_DRAW_FACES; face++) {
++      for (const [i, corner] of [0, 1, 2, 2, 1, 3].entries()) indices[face * 6 + i] = face * 4 + corner
++    }
++    const previous = gl.getParameter(gl.VERTEX_ARRAY_BINDING) as WebGLVertexArrayObject | null
++    this.vao = gl.createVertexArray()
++    this.indexBuffer = gl.createBuffer()
++    gl.bindVertexArray(this.vao)
++    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.indexBuffer)
++    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW)
++    gl.bindVertexArray(previous)
++    return gl
++  }
++
++  /** All the objects of the GPU are gone: make them again from the faces in the memory. */
++  private contextRestored (): void {
++    this.gl?.canvas.removeEventListener('webglcontextrestored', this.restore)
++    this.gl = null
++    this.program = null
++    this.pages = []
++    this.visibleSpans = []
++    for (const [key, section] of this.sections) {
++      section.placed = null
++      this.pending.add(key)
++    }
++    this.version++
++  }
++
++  private place (gl: WebGL2RenderingContext, state: THREE.WebGLState, rows: number): Part[] {
++    const parts: Part[] = []
++    while (rows > 0) {
++      const size = Math.min(rows, PAGE_ROWS)
++      let page = this.pages.find(({ free }) => free.some(hole => hole.rows >= size))
++      if (!page) {
++        page = { texture: gl.createTexture()!, free: [{ row: 0, rows: PAGE_ROWS }] }
++        state.bindTexture(gl.TEXTURE_2D, page.texture)
++        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32UI, ROW_FACES, PAGE_ROWS)
++        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
++        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
++        this.pages.push(page)
++      }
++      const hole = page.free.find(hole => hole.rows >= size)!
++      parts.push({ page, row: hole.row, rows: size })
++      hole.row += size
++      hole.rows -= size
++      if (hole.rows === 0) page.free.splice(page.free.indexOf(hole), 1)
++      rows -= size
++    }
++    return parts
++  }
++
++  private release ({ parts }: Placed): void {
++    for (const { page, row, rows } of parts) {
++      const next = page.free.findIndex(hole => hole.row > row)
++      page.free.splice(next === -1 ? page.free.length : next, 0, { row, rows })
++      const joined: typeof page.free = []
++      for (const hole of page.free) {
++        const last = joined.at(-1)
++        if (last && last.row + last.rows === hole.row) last.rows += hole.rows
++        else joined.push(hole)
++      }
++      page.free = joined
++      // Keep one empty page for the next sections.
++      if (joined[0]!.rows === PAGE_ROWS && this.pages.some(other => other !== page && other.free[0]?.rows === PAGE_ROWS)) {
++        this.pages.splice(this.pages.indexOf(page), 1)
++        this.gl?.deleteTexture(page.texture)
++      }
++    }
++  }
++}
+diff --git a/src/three/modelQuadTable.ts b/src/three/modelQuadTable.ts
+new file mode 100644
+index 0000000..e588fc1
+--- /dev/null
++++ b/src/three/modelQuadTable.ts
+@@ -0,0 +1,94 @@
++import * as THREE from 'three'
++import { MAX_TEMPLATES, TEMPLATE_FLOATS, type ModelQuads, type ModelTemplates } from '../mesher-shared/modelQuadFormat'
++
++const TEXELS = TEMPLATE_FLOATS / 4
++export const TEMPLATES_PER_ROW = 128
++const FIRST_ROWS = 64
++
++/**
++ * The templates of all the workers in one texture (mesher-shared/modelQuadFormat.ts).
++ * A worker counts its templates from 0; `resolve` puts the numbers of the texture into the faces.
++ */
++class ModelQuadTable {
++  private readonly tables = new Map<string, number[]>()
++  private rows = FIRST_ROWS
++  private count = 0
++  private data = new Float32Array(FIRST_ROWS * TEMPLATES_PER_ROW * TEMPLATE_FLOATS)
++  private uploaded = false
++  private texture = this.makeTexture()
++
++  private makeTexture (): THREE.DataTexture {
++    const texture = new THREE.DataTexture(this.data, TEMPLATES_PER_ROW * TEXELS, this.rows, THREE.RGBAFormat, THREE.FloatType)
++    texture.minFilter = THREE.NearestFilter
++    texture.magFilter = THREE.NearestFilter
++    texture.generateMipmaps = false
++    texture.needsUpdate = true
++    this.uploaded = false
++    texture.onUpdate = () => { this.uploaded = true }
++    return texture
++  }
++
++  getTexture (): THREE.DataTexture {
++    return this.texture
++  }
++
++  getCount (): number {
++    return this.count
++  }
++
++  /** The workers are gone, and all the faces too. */
++  clear (): void {
++    this.tables.clear()
++    this.count = 0
++    this.rows = FIRST_ROWS
++    this.data = new Float32Array(FIRST_ROWS * TEMPLATES_PER_ROW * TEMPLATE_FLOATS)
++    this.texture.dispose()
++    this.texture = this.makeTexture()
++  }
++
++  add (message: ModelTemplates): void {
++    let numbers = this.tables.get(message.table)
++    if (!numbers) this.tables.set(message.table, numbers = [])
++    const added = message.data.length / TEMPLATE_FLOATS
++    const first = this.count
++    if (first + added > MAX_TEMPLATES) {
++      console.error('The table of the model faces is full.')
++      return
++    }
++    while (first + added > this.rows * TEMPLATES_PER_ROW) this.rows *= 2
++    const size = this.rows * TEMPLATES_PER_ROW * TEMPLATE_FLOATS
++    if (size > this.data.length) {
++      const data = new Float32Array(size)
++      data.set(this.data)
++      this.data = data
++      this.texture.dispose()
++      this.texture = this.makeTexture()
++    }
++    this.data.set(message.data, first * TEMPLATE_FLOATS)
++    for (let i = 0; i < added; i++) numbers[message.first + i] = first + i
++    this.count += added
++    // Upload only the rows that changed. A range must stay in one row. The
++    // first upload of a texture needs all the rows, thus no ranges.
++    if (this.uploaded) {
++      const rowFloats = TEMPLATES_PER_ROW * TEMPLATE_FLOATS
++      for (let row = Math.floor(first / TEMPLATES_PER_ROW); row * TEMPLATES_PER_ROW < this.count; row++) {
++        this.texture.addUpdateRange(row * rowFloats, rowFloats)
++      }
++    }
++    this.texture.needsUpdate = true
++  }
++
++  /** Put the numbers of the texture into the faces. The faces of one message change one time. */
++  resolve (quads: ModelQuads): void {
++    if (quads.table === undefined) return
++    const numbers = this.tables.get(quads.table)
++    const { words } = quads
++    for (let i = 0; i < quads.count * 4; i += 4) {
++      const word = words[i]!
++      words[i] = ((word & 0xfff) | ((numbers?.[word >>> 12] ?? 0) << 12)) >>> 0
++    }
++    quads.table = undefined
++  }
++}
++
++export const modelQuadTable = new ModelQuadTable()
+diff --git a/src/three/modules/sunShadows.ts b/src/three/modules/sunShadows.ts
+index 08d487f..87705e7 100644
+--- a/src/three/modules/sunShadows.ts
++++ b/src/three/modules/sunShadows.ts
+@@ -1,6 +1,8 @@
+ import * as THREE from 'three'
+ import type { WorldRendererThree } from '../worldRendererThree'
+ import type { RendererModuleController, RendererModuleManifest } from '../rendererModuleSystem'
++import type { ModelDrawSpan, ModelQuadBuffer } from '../modelQuadBuffer'
++import { createModelQuadShadowCasterMaterial } from '../shaders/modelQuadShader'
+ import type { GlobalBlockBuffer } from '../globalBlockBuffer'
+ import type { GlobalLegacyBuffer } from '../globalLegacyBuffer'
+ import type { CubeDrawSpan } from '../cubeDrawSpans'
+@@ -50,6 +52,7 @@ export class SunShadowsModule implements RendererModuleController {
+   private readonly lightViewProj = { value: new THREE.Matrix4() }
+   private readonly sunDir = new THREE.Vector3()
+   private cubeCaster?: Caster<GlobalBlockBuffer, CubeDrawSpan>
++  private modelCaster?: Caster<ModelQuadBuffer, ModelDrawSpan>
+   private legacyCaster?: Caster<GlobalLegacyBuffer, LegacyDrawSpan>
+   private lastRender?: ShadowRerenderState
+   private readonly bufferIds = new WeakMap<object, number>()
+@@ -225,6 +228,26 @@ export class SunShadowsModule implements RendererModuleController {
+       this.cubeCaster = undefined
+     }
+ 
++    const modelBuffer = manager.modelQuadBuffer
++    if (this.modelCaster && this.modelCaster.buffer !== modelBuffer) this.removeCaster(this.modelCaster)
++    if (modelBuffer) {
++      if (!this.modelCaster || this.modelCaster.buffer !== modelBuffer) {
++        const material = createModelQuadShadowCasterMaterial(modelBuffer.mesh.material, this.lightViewProj)
++        const caster: Caster<ModelQuadBuffer, ModelDrawSpan> = {
++          buffer: modelBuffer,
++          material,
++          mesh: this.createCasterMesh(modelBuffer.mesh.geometry, material),
++          spans: []
++        }
++        caster.mesh.onAfterRender = renderer => modelBuffer.drawSpans(renderer, material, caster.spans)
++        this.modelCaster = caster
++      }
++      this.modelCaster.mesh.geometry = modelBuffer.mesh.geometry
++      this.modelCaster.spans = modelBuffer.collectSectionSpans(include)
++    } else {
++      this.modelCaster = undefined
++    }
++
+     const legacyBuffer = manager.globalLegacyBuffer
+     if (this.legacyCaster && this.legacyCaster.buffer !== legacyBuffer) this.removeCaster(this.legacyCaster)
+     if (legacyBuffer) {
+@@ -271,13 +294,15 @@ export class SunShadowsModule implements RendererModuleController {
+       }
+       return `${id}:${buffer.getLayoutVersion()}:${buffer.getUploadEpoch()}`
+     }
+-    return `${describe(manager.globalBlockBuffer)}|${describe(manager.globalLegacyBuffer)}`
++    return `${describe(manager.globalBlockBuffer)}|${describe(manager.globalLegacyBuffer)}|${manager.modelQuadBuffer?.getVersion() ?? '-'}`
+   }
+ 
+   private disposeGpu(): void {
+     if (this.cubeCaster) this.removeCaster(this.cubeCaster)
++    if (this.modelCaster) this.removeCaster(this.modelCaster)
+     if (this.legacyCaster) this.removeCaster(this.legacyCaster)
+     this.cubeCaster = undefined
++    this.modelCaster = undefined
+     this.legacyCaster = undefined
+     this.target?.depthTexture?.dispose()
+     this.target?.dispose()
+diff --git a/src/three/sectionFadePass.ts b/src/three/sectionFadePass.ts
+index 04bc5a8..a009c43 100644
+--- a/src/three/sectionFadePass.ts
++++ b/src/three/sectionFadePass.ts
+@@ -2,6 +2,7 @@ import * as THREE from 'three'
+ import type { BlockEffects } from './blockEffects'
+ import type { CubeDrawSpan } from './cubeDrawSpans'
+ import type { GlobalBlockBuffer } from './globalBlockBuffer'
++import type { ModelDrawSpan, ModelQuadBuffer } from './modelQuadBuffer'
+ import { INDICES_PER_QUAD, type GlobalLegacyBuffer, type LegacyDrawSpan, type VisibleSectionSpan } from './globalLegacyBuffer'
+ 
+ type Pass<S> = {
+@@ -24,6 +25,7 @@ type Pass<S> = {
+ export class SectionFadePass {
+   private cube: Pass<CubeDrawSpan> | null = null
+   private legacy: Pass<LegacyDrawSpan> | null = null
++  private model: Pass<ModelDrawSpan> | null = null
+ 
+   constructor(
+     private readonly scene: THREE.Object3D,
+@@ -35,7 +37,9 @@ export class SectionFadePass {
+     cubeBuffer: GlobalBlockBuffer | null,
+     cubeSections: VisibleSectionSpan[],
+     legacyBuffer: GlobalLegacyBuffer | null,
+-    legacySections: VisibleSectionSpan[]
++    legacySections: VisibleSectionSpan[],
++    modelBuffer: ModelQuadBuffer | null = null,
++    modelSections: VisibleSectionSpan[] = []
+   ): void {
+     if (cubeBuffer && cubeSections.length > 0) {
+       const pass = (this.cube = this.ensurePass<CubeDrawSpan>(this.cube, 'cube', cubeBuffer.mesh, 'cubeFade', (renderer, material, spans) =>
+@@ -63,13 +67,23 @@ export class SectionFadePass {
+       this.legacy.spans = []
+     }
+ 
+-    for (const pass of [this.cube, this.legacy]) {
++    if (modelBuffer && modelSections.length > 0) {
++      const pass = (this.model = this.ensurePass<ModelDrawSpan>(this.model, 'model', modelBuffer.mesh, 'legacyFade', (renderer, material, spans) =>
++        modelBuffer.drawSpans(renderer, material, spans)
++      ))
++      pass.spans = []
++      for (const { key } of [...modelSections].sort((a, b) => b.distSq - a.distSq)) modelBuffer.addSpans(pass.spans, key)
++    } else if (this.model) {
++      this.model.spans = []
++    }
++
++    for (const pass of [this.cube, this.legacy, this.model]) {
+       if (pass) pass.mesh.visible = pass.spans.length > 0
+     }
+   }
+ 
+   clear(): void {
+-    for (const pass of [this.cube, this.legacy]) {
++    for (const pass of [this.cube, this.legacy, this.model]) {
+       if (!pass) continue
+       pass.spans = []
+       pass.mesh.visible = false
+@@ -77,7 +91,7 @@ export class SectionFadePass {
+   }
+ 
+   dispose(): void {
+-    for (const pass of [this.cube, this.legacy]) {
++    for (const pass of [this.cube, this.legacy, this.model]) {
+       if (!pass) continue
+       pass.mesh.parent?.remove(pass.mesh)
+       this.blockEffects.unregister(pass.material)
+@@ -85,11 +99,12 @@ export class SectionFadePass {
+     }
+     this.cube = null
+     this.legacy = null
++    this.model = null
+   }
+ 
+   private ensurePass<S>(
+     current: Pass<S> | null,
+-    which: 'cube' | 'legacy',
++    which: 'cube' | 'legacy' | 'model',
+     bufferMesh: THREE.Mesh,
+     kind: 'cubeFade' | 'legacyFade',
+     draw: (renderer: THREE.WebGLRenderer, material: THREE.ShaderMaterial, spans: readonly S[]) => void
+diff --git a/src/three/shaders/modelQuadShader.ts b/src/three/shaders/modelQuadShader.ts
+new file mode 100644
+index 0000000..8108556
+--- /dev/null
++++ b/src/three/shaders/modelQuadShader.ts
+@@ -0,0 +1,127 @@
++import * as THREE from 'three'
++import { LIGHT_STEPS, ROW_FACES } from '../../mesher-shared/modelQuadFormat'
++import { FOLIAGE_SWAY_GLSL } from './foliageSwayGlsl'
++import { createGlobalLegacyBlockMaterial, createGlobalLegacyShadowCasterMaterial } from './legacyBlockShader'
++import { SECTION_FADE_VERTEX_GLSL } from './sectionFadeGlsl'
++import { SUN_SHADOW_VERTEX_GLSL } from './sunShadowGlsl'
++
++// 20w14infinite: draws the compact model faces (mesher-shared/modelQuadFormat.ts).
++// The vertex shader reads the corner from the table and gives the same values
++// as the shader of the usual vertices; the fragment shader is the same one.
++const vertexShader = /* glsl */ `
++precision highp float;
++precision highp int;
++
++// ModelQuadBuffer sets these two.
++uniform highp usampler2D u_faces;
++uniform int u_firstFace;
++uniform highp sampler2D u_templates;
++uniform float u_shadingTheme;
++uniform ivec3 u_sectionOriginRel;
++uniform vec3 u_originDelta;
++uniform vec3 u_cameraOriginFrac;
++
++out vec3 vColor;
++out vec2 v_uv;
++out float v_skyLight;
++out float v_blockLight;
++
++#ifdef USE_LOGARITHMIC_DEPTH_BUFFER
++out float vFragDepth;
++#endif
++
++#ifdef USE_FOG
++out float vFogDepth;
++#endif
++
++${FOLIAGE_SWAY_GLSL}
++${SUN_SHADOW_VERTEX_GLSL}
++${SECTION_FADE_VERTEX_GLSL}
++#ifdef SUN_SHADOWS
++out vec3 v_legacyRelPos;
++#endif
++
++// The triangles are (0, 1, 2) and (2, 1, 3). This order gives the other diagonal.
++const int CORNER_FLIPPED[4] = int[4](1, 3, 0, 2);
++
++// The section, relative to the render origin, from the low 16 bits.
++int nearSection(uint low, int origin) {
++    return ((int(low) - (origin & 0xFFFF) + 32768) & 0xFFFF) - 32768;
++}
++
++void main() {
++    int faceNumber = u_firstFace + (gl_VertexID >> 2);
++    uvec4 face = texelFetch(u_faces, ivec2(faceNumber & ${ROW_FACES - 1}, faceNumber / ${ROW_FACES}), 0);
++    uvec4 shades = (uvec4(face.y) >> uvec4(24u, 26u, 28u, 30u)) & 3u;
++    bool flipped = shades.x + shades.w >= shades.y + shades.z;
++    int corner = flipped ? CORNER_FLIPPED[gl_VertexID & 3] : gl_VertexID & 3;
++
++    int number = int(face.x >> 12u);
++    ivec2 texel = ivec2((number & 127) * 8 + corner * 2, number >> 7);
++    vec4 first = texelFetch(u_templates, texel, 0);
++    vec4 second = texelFetch(u_templates, texel + ivec2(1, 0), 0);
++    vec3 localPos = first.xyz + vec3(float(face.x & 15u), float((face.x >> 4u) & 15u), float((face.x >> 8u) & 15u));
++    vec2 atlasUv = vec2(first.w, second.x);
++
++    ivec3 section = ivec3(
++        nearSection(face.w & 0xFFFFu, u_sectionOriginRel.x),
++        int((face.z >> 25u) & 31u) - 4 - u_sectionOriginRel.y,
++        nearSection(face.w >> 16u, u_sectionOriginRel.z)
++    );
++    vec3 relativePos = vec3(section * 16) + u_originDelta + localPos - u_cameraOriginFrac;
++#ifdef WAVING_FOLIAGE_LEGACY
++    relativePos += foliageSwayOffset(atlasUv, relativePos);
++#endif
++#ifdef SHADOW_CASTER
++    v_uv = atlasUv;
++    gl_Position = u_lightViewProj * vec4(shadowSpacePos(relativePos), 1.0);
++    return;
++#endif
++    vec4 mvPosition = viewMatrix * vec4(relativePos, 1.0);
++    gl_Position = projectionMatrix * mvPosition;
++#ifdef SUN_SHADOWS
++    writeSunShadowVaryings(relativePos, vec3(0.0));
++    v_legacyRelPos = relativePos;
++#endif
++#ifdef SECTION_FADE
++    v_sectionFade = sectionFadeVisibility(section + u_sectionOriginRel, relativePos.xz - localPos.xz + 8.0);
++#ifdef SECTION_FADE_SCIFI
++    v_sectionFadeLocal = localPos;
++#endif
++#endif
++
++    float shade = float(shades[corner]);
++    vColor = second.yzw * mix(shade * 0.2 + 0.4, (shade + 1.0) / 4.0, u_shadingTheme);
++    v_uv = atlasUv;
++    v_skyLight = float((face.y >> uint(corner * 6)) & 63u) / ${LIGHT_STEPS}.0;
++    v_blockLight = float((face.z >> uint(corner * 6)) & 63u) / ${LIGHT_STEPS}.0;
++
++#ifdef USE_LOGARITHMIC_DEPTH_BUFFER
++    vFragDepth = 1.0 + gl_Position.w;
++#endif
++
++#ifdef USE_FOG
++    vFogDepth = -mvPosition.z;
++#endif
++}
++`
++
++/** The material of the compact model faces. The names of its uniforms are those of the legacy and the cube materials. */
++export function createModelQuadMaterial (): THREE.ShaderMaterial {
++  const material = createGlobalLegacyBlockMaterial()
++  material.vertexShader = vertexShader
++  material.vertexColors = false
++  material.uniforms.u_templates = { value: null }
++  material.uniforms.u_shadingTheme = { value: 1 }
++  material.uniforms.u_sectionOriginRel = { value: new THREE.Vector3() }
++  return material
++}
++
++/** The depth-only material for the shadow of the sun. */
++export function createModelQuadShadowCasterMaterial (source: THREE.ShaderMaterial, lightViewProj: { value: THREE.Matrix4 }): THREE.ShaderMaterial {
++  const material = createGlobalLegacyShadowCasterMaterial(source, lightViewProj)
++  material.vertexShader = vertexShader
++  material.vertexColors = false
++  for (const name of ['u_templates', 'u_shadingTheme', 'u_sectionOriginRel']) material.uniforms[name] = source.uniforms[name]!
++  return material
++}
+diff --git a/src/three/tests/modelQuadBuffer.test.ts b/src/three/tests/modelQuadBuffer.test.ts
+new file mode 100644
+index 0000000..454b625
+--- /dev/null
++++ b/src/three/tests/modelQuadBuffer.test.ts
+@@ -0,0 +1,78 @@
++import { expect, test } from 'vitest'
++import * as THREE from 'three'
++import { groupOf, ROW_FACES, type ModelQuads } from '../../mesher-shared/modelQuadFormat'
++import { ModelQuadBuffer, visibleGroups } from '../modelQuadBuffer'
++
++function makeRenderer () {
++  const textures = new Map<object, Uint32Array>()
++  let bound: object | null = null
++  const gl = new Proxy({
++    canvas: { addEventListener () {}, removeEventListener () {} },
++    isContextLost: () => false,
++    createTexture: () => ({}),
++    deleteTexture: (texture: object) => { textures.delete(texture) },
++    texStorage2D: (_t: number, _l: number, _f: number, width: number, height: number) => { textures.set(bound!, new Uint32Array(width * height * 4)) },
++    texSubImage2D: (_t: number, _l: number, _x: number, row: number, width: number, _rows: number, _f: number, _k: number, data: Uint32Array) => {
++      textures.get(bound!)!.set(data, row * width * 4)
++    }
++  } as Record<string, unknown>, { get: (target, name) => target[name as string] ?? (/^[A-Z]/.test(String(name)) ? 1 : () => ({})) })
++  const state = { activeTexture () {}, bindTexture: (_t: number, texture: object) => { bound = texture }, unbindTexture () { bound = null }, pixelStorei () {} }
++  return { renderer: { getContext: () => gl, state, capabilities: { maxTextures: 16 } } as unknown as THREE.WebGLRenderer, textures }
++}
++
++const quads = (count: number, mark: number): ModelQuads => {
++  const words = new Uint32Array(Math.ceil(count / ROW_FACES) * ROW_FACES * 4)
++  for (let face = 0; face < count; face++) words.set([mark, face, 0, 0], face * 4)
++  return { words, count, groups: [count, 0, 0, 0, 0, 0, 0] }
++}
++
++test('ModelQuadBuffer: each section keeps its own faces after many changes', () => {
++  const { renderer, textures } = makeRenderer()
++  const buffer = new ModelQuadBuffer(new THREE.ShaderMaterial(), new THREE.Scene())
++  const expected = new Map<string, { count: number; mark: number }>()
++  let seed = 1
++  const random = (max: number) => { seed = (seed * 48_271) % 2_147_483_647; return seed % max }
++  for (let step = 1; step < 600; step++) {
++    const key = String(random(60))
++    if (random(3) === 0) {
++      buffer.removeSection(key)
++      expected.delete(key)
++    } else {
++      const count = 1 + (random(40) === 0 ? 300_000 : random(20_000))
++      buffer.addSection(key, quads(count, step))
++      expected.set(key, { count, mark: step })
++    }
++    if (step % 7 === 0) {
++      while (buffer.hasPendingUploads()) buffer.upload(renderer)
++      for (const [name, { count, mark }] of expected) {
++        const spans: Parameters<ModelQuadBuffer['addSpans']>[0] = []
++        buffer.addSpans(spans, name)
++        let face = 0
++        for (const span of spans) {
++          const data = textures.get(span.page.texture)!
++          for (const at of [0, span.count - 1]) expect([data[(span.first + at) * 4], data[(span.first + at) * 4 + 1]]).toEqual([mark, face + at])
++          face += span.count
++        }
++        expect(face).toBe(count)
++      }
++    }
++  }
++  for (const key of expected.keys()) buffer.removeSection(key)
++  while (buffer.hasPendingUploads()) buffer.upload(renderer)
++  expect(textures.size).toBe(1)
++})
++
++test('groupOf: the side of a face, and no exact side for a turned face', () => {
++  expect(groupOf([0, 0, 0, 0, 0, 1, 0, 1, 0])).toBe(0)
++  expect(groupOf([1, 0, 1, 1, 0, 0, 1, 1, 1])).toBe(6)
++  expect(groupOf([0, 1, 0, 0, 1, 1, 1, 1, 0])).toBe(5)
++  expect(groupOf([0, 0, 0, 1, 0, 1, 0, 1, 0])).toBe(3)
++})
++
++test('visibleGroups: only the sides that the camera can see', () => {
++  const groups = [1000, 1000, 1000, 10, 1000, 1000, 1000]
++  expect(visibleGroups(groups, 20, 20, 20)).toEqual([[3000, 3010]])
++  expect(visibleGroups(groups, -20, -20, -20)).toEqual([[0, 3010]])
++  expect(visibleGroups(groups, 0, 0, 0)).toEqual([[0, 6010]])
++  expect(visibleGroups(groups, 0, 20, -20)).toEqual([[0, 1000], [2000, 1010], [4010, 2000]])
++})
+diff --git a/src/three/worldRendererThree.ts b/src/three/worldRendererThree.ts
+index ac8368f..29f5cc4 100644
+--- a/src/three/worldRendererThree.ts
++++ b/src/three/worldRendererThree.ts
+@@ -1459,6 +1459,12 @@ export class WorldRendererThree extends WorldRendererCommon {
+       }
+       globalBuffer.suppressThreeDraw()
+     }
++    const modelQuadBuffer = this.chunkMeshManager.modelQuadBuffer
++    if (modelQuadBuffer) {
++      modelQuadBuffer.setCameraOrigin(renderOrigin, camX, camY, camZ)
++      modelQuadBuffer.upload(this.renderer)
++      this.chunkMeshManager.syncModelQuadTable()
++    }
+     const globalLegacyBuffer = this.chunkMeshManager.globalLegacyBuffer
+     if (globalLegacyBuffer) {
+       globalLegacyBuffer.setDebugOverlay(this.displayOptions.inWorldRenderingConfig.enableDebugOverlay)
+diff --git a/src/wasm-mesher/bridge/bakedModel.ts b/src/wasm-mesher/bridge/bakedModel.ts
+new file mode 100644
+index 0000000..777e25b
+--- /dev/null
++++ b/src/wasm-mesher/bridge/bakedModel.ts
+@@ -0,0 +1,161 @@
++import {
++  elemFaces,
++  buildElementRotation,
++  buildRotationMatrix,
++  faceLightCellOffset,
++  matmul3,
++  matmulmat3,
++  vecadd3,
++  vecsub3
++} from '../../mesher-shared/modelsGeometryCommon'
++import { foliageSwayBase, foliageSwayLevel, tagFoliageUv } from '../../mesher-shared/foliageSway'
++import { groupOf } from '../../mesher-shared/modelQuadFormat'
++
++type Direction = [number, number, number]
++
++const FACE_INDEX: Record<string, number> = { '0,1,0': 0, '0,-1,0': 1, '1,0,0': 2, '-1,0,0': 3, '0,0,1': 4, '0,0,-1': 5 }
++
++// The axes of the two side cells of a corner, for each face index.
++const LIGHT_MASK_1 = [[1, 1, 0], [1, 1, 0], [1, 1, 0], [1, 1, 0], [1, 0, 1], [1, 0, 1]]
++const LIGHT_MASK_2 = [[0, 1, 1], [0, 1, 1], [1, 0, 1], [1, 0, 1], [0, 1, 1], [0, 1, 1]]
++
++/** The parts of a face of a model that do not change with the position of the block. */
++export interface BakedFace {
++  element: any
++  faceName: string
++  eFace: any
++  globalMatrix: any
++  /** The face can be hidden by the block next to it. */
++  cullface: boolean
++  /** 0 to 5, or undefined for a face that is not parallel to a side of the block. */
++  faceIdx: number | undefined
++  /** The direction after the rotation of the model, exact and rounded. */
++  normal: Direction
++  dir: Direction
++  doAO: boolean
++  /** The light and the shade come from the cells near the block, not from the WASM output. */
++  modelLighting: boolean
++  /** 4 corners with x, y and z, in the range 0 to 1. */
++  vertices: number[]
++  /** 4 corners with u and v in the atlas. */
++  uvs: number[]
++  /** The cell that gives the light of the face, relative to the block. */
++  lightCell: Direction
++  /** For each corner, 3 cells (side, side, corner) relative to the block. */
++  shadeCells: number[]
++  /** For each corner, 3 cells (side, side, corner) relative to the block. */
++  lightCells: number[]
++  /** For each state of the block next to the face: is the face hidden? */
++  hiddenBy: Map<number, boolean>
++  /** For each tint: the number of the template (modelQuadTemplates.ts), made with this side shade. */
++  templates: Map<number[], number>
++  templateShade: number
++  /** The group in the compact form (modelQuadFormat.ts). */
++  group: number
++}
++
++function bakeFace (model: any, element: any, faceName: string, globalMatrix: any, globalShift: any, localMatrix: any, localShift: any, block: { isCube: boolean, boundingBox: string, swayBase: number }): BakedFace {
++  const eFace = element.faces[faceName]
++  const { dir: localDir, corners, mask1, mask2 } = elemFaces[faceName]
++  const normal = matmul3(globalMatrix, localDir)
++  const dir: Direction = [Math.round(normal[0]), Math.round(normal[1]), Math.round(normal[2])]
++  const faceIdx = FACE_INDEX[`${dir[0]},${dir[1]},${dir[2]}`]
++
++  const texture = eFace.texture
++  const u = texture.u || 0
++  const v = texture.v || 0
++  const su = texture.su || 1
++  const sv = texture.sv || 1
++  let r = eFace.rotation || 0
++  if (faceName === 'down') r += 180
++  const uvcs = Math.cos((r * Math.PI) / 180)
++  const uvsn = -Math.sin((r * Math.PI) / 180)
++
++  const vertices: number[] = []
++  const vertexList: number[][] = []
++  const uvs: number[] = []
++  const shadeCells: number[] = []
++  const lightCells: number[] = []
++  for (const pos of corners) {
++    const corner = [
++      pos[0] ? element.to[0] : element.from[0],
++      pos[1] ? element.to[1] : element.from[1],
++      pos[2] ? element.to[2] : element.from[2]
++    ]
++    const vertex = vecadd3(matmul3(globalMatrix, vecadd3(matmul3(localMatrix, corner), localShift)), globalShift).map(value => value / 16)
++    vertexList.push(vertex)
++    vertices.push(vertex[0], vertex[1], vertex[2])
++
++    const baseu = (pos[3] - 0.5) * uvcs - (pos[4] - 0.5) * uvsn + 0.5
++    const basev = (pos[3] - 0.5) * uvsn + (pos[4] - 0.5) * uvcs + 0.5
++    const [tagu, tagv] = tagFoliageUv(baseu, basev, foliageSwayLevel(block.swayBase, vertex[1]))
++    uvs.push(tagu * su + u, tagv * sv + v)
++
++    const dx = pos[0] * 2 - 1
++    const dy = pos[1] * 2 - 1
++    const dz = pos[2] * 2 - 1
++    const cornerDir = matmul3(globalMatrix, [dx, dy, dz]).map(Math.round)
++    const side1Dir = matmul3(globalMatrix, [dx * mask1[0], dy * mask1[1], dz * mask1[2]]).map(Math.round)
++    const side2Dir = matmul3(globalMatrix, [dx * mask2[0], dy * mask2[1], dz * mask2[2]]).map(Math.round)
++    shadeCells.push(...side1Dir, ...side2Dir, ...cornerDir)
++
++    for (const mask of [LIGHT_MASK_1[faceIdx ?? 0]!, LIGHT_MASK_2[faceIdx ?? 0]!, [1, 1, 1]]) {
++      for (let axis = 0; axis < 3; axis++) {
++        lightCells.push(dir[axis] + (dir[axis] === 0 ? cornerDir[axis]! * mask[axis]! : 0))
++      }
++    }
++  }
++
++  return {
++    element,
++    faceName,
++    eFace,
++    globalMatrix,
++    cullface: !!eFace.cullface,
++    faceIdx,
++    normal,
++    dir,
++    doAO: model.ao ?? block.boundingBox !== 'empty',
++    modelLighting: !block.isCube || globalMatrix != null,
++    vertices,
++    uvs,
++    lightCell: faceLightCellOffset(dir, vertexList),
++    shadeCells,
++    lightCells,
++    hiddenBy: new Map(),
++    templates: new Map(),
++    templateShade: NaN,
++    group: groupOf(vertices)
++  }
++}
++
++/** Make the faces of all the models of a block state, in the order of the output. */
++export function bakeModels (block: { blockName: string, blockProps: Record<string, any>, models: any, isCube: boolean, boundingBox: string }): BakedFace[] {
++  const faces: BakedFace[] = []
++  const info = { isCube: block.isCube, boundingBox: block.boundingBox, swayBase: foliageSwayBase(block.blockName, block.blockProps, block.isCube) }
++  for (const modelVars of block.models ?? []) {
++    const model = modelVars[0]
++    if (!model) continue
++
++    let globalMatrix = null as any
++    let globalShift = null as any
++    for (const axis of ['x', 'y', 'z'] as const) {
++      if (axis in model) {
++        const rotation = buildRotationMatrix(axis, -(model[axis] ?? 0))
++        globalMatrix = globalMatrix ? matmulmat3(globalMatrix, rotation) : rotation
++      }
++    }
++    if (globalMatrix) globalShift = vecsub3([8, 8, 8], matmul3(globalMatrix, [8, 8, 8]))
++
++    for (const element of model.elements ?? []) {
++      let localMatrix = null as any
++      let localShift = null as any
++      if (element.rotation) ({ localMatrix, localShift } = buildElementRotation(element.rotation))
++      // eslint-disable-next-line guard-for-in
++      for (const faceName in element.faces) {
++        faces.push(bakeFace(model, element, faceName, globalMatrix, globalShift, localMatrix, localShift, info))
++      }
++    }
++  }
++  return faces
++}
+diff --git a/src/wasm-mesher/bridge/modelQuadTemplates.ts b/src/wasm-mesher/bridge/modelQuadTemplates.ts
+new file mode 100644
+index 0000000..ab3127c
+--- /dev/null
++++ b/src/wasm-mesher/bridge/modelQuadTemplates.ts
+@@ -0,0 +1,57 @@
++import { MAX_WORKER_TEMPLATES, TEMPLATE_FLOATS, type ModelTemplates } from '../../mesher-shared/modelQuadFormat'
++import type { BakedFace } from './bakedModel'
++
++// The templates of this worker. The page has a table for each worker.
++const table = Math.random().toString(36).slice(2)
++const numbers = new Map<string, number>()
++let news: number[] = []
++let newsFirst = 0
++
++function makeTemplate (face: BakedFace, tint: number[], shade: number): number {
++  const values: number[] = []
++  for (let corner = 0; corner < 4; corner++) {
++    values.push(
++      face.vertices[corner * 3]!, face.vertices[corner * 3 + 1]!, face.vertices[corner * 3 + 2]!,
++      face.uvs[corner * 2]!, face.uvs[corner * 2 + 1]!,
++      tint[0]! * shade, tint[1]! * shade, tint[2]! * shade
++    )
++  }
++  const key = values.join()
++  let number = numbers.get(key)
++  if (number === undefined) {
++    if (numbers.size >= MAX_WORKER_TEMPLATES) return -1
++    number = numbers.size
++    numbers.set(key, number)
++    news.push(...values)
++  }
++  return number
++}
++
++/**
++ * The number of the template of a face, or -1 if the table is full.
++ * `tint` must be the same array for the same color.
++ */
++export function templateOf (face: BakedFace, tint: number[], shade: number): number {
++  if (face.templateShade !== shade) {
++    face.templates.clear()
++    face.templateShade = shade
++  }
++  let number = face.templates.get(tint)
++  if (number === undefined) {
++    number = makeTemplate(face, tint, shade)
++    face.templates.set(tint, number)
++  }
++  return number
++}
++
++export const templateTable = () => table
++
++/** The templates that the page does not have. */
++export function takeNewTemplates (): ModelTemplates | null {
++  if (news.length === 0) return null
++  const data = new Float32Array(news)
++  const first = newsFirst
++  newsFirst += news.length / TEMPLATE_FLOATS
++  news = []
++  return { type: 'modelTemplates', table, first, data }
++}
+diff --git a/src/wasm-mesher/bridge/render-from-wasm.ts b/src/wasm-mesher/bridge/render-from-wasm.ts
+index f7b08da..65746ec 100644
+--- a/src/wasm-mesher/bridge/render-from-wasm.ts
++++ b/src/wasm-mesher/bridge/render-from-wasm.ts
+@@ -2,7 +2,7 @@
+ // This file takes WASM output and generates full Three.js buffer geometry
+ 
+ import * as THREE from 'three'
+-import { isClientLightProbeBlock } from '../../lighting/debug/clientLightProbe'
++import { isClientLightProbeBlock, isClientLightProbeSection } from '../../lighting/debug/clientLightProbe'
+ import worldBlockProviderModule, { WorldBlockProvider } from 'mc-assets/dist/worldBlockProvider'
+ import blocksAtlasesJson from 'mc-assets/dist/blocksAtlases.json'
+ import blockStatesModels from 'mc-assets/dist/blockStatesModels.json'
+@@ -13,10 +13,8 @@ import {
+   elemFaces,
+   buildElementRotation,
+   buildRotationMatrix,
+-  faceLightCellOffset,
+   matmul3,
+   matmulmat3,
+-  vecadd3,
+   vecsub3
+ } from '../../mesher-shared/modelsGeometryCommon'
+ import type { ExportedWorldGeometry, ExportedSection } from '../../mesher-shared/exportedGeometryTypes'
+@@ -27,11 +25,14 @@ import type { World } from '../../mesher-shared/world'
+ import { resolveBlockPropertiesForMeshing } from '../../mesher-shared/blockPropertiesForMeshing'
+ import { isSemiTransparentBlockName } from '../../mesher-shared/models'
+ import { faceIsCulled } from '../../mesher-shared/faceOcclusion'
+-import { foliageSwayBase, foliageSwayLevel, tagFoliageUv } from '../../mesher-shared/foliageSway'
++import { bakeModels, type BakedFace } from './bakedModel'
++import { FACE_WORDS, GROUPS, packLight, ROW_FACES, type ModelQuads } from '../../mesher-shared/modelQuadFormat'
++import { templateOf, templateTable } from './modelQuadTemplates'
++import { SectionReader } from './sectionReader'
+ import { buildShaderCubesFromWords, getShaderCubeResources, tryBuildShaderCubeInstances } from './shaderCubeBridge'
+ import { appendGeometryIndices } from './geometryIndices'
+ import { getBlockPosKey } from '../../lib/simpleUtils'
+-import { getSideShading, vertexLightFromAo } from '../../mesher-shared/vertexShading'
++import { getSideShading } from '../../mesher-shared/vertexShading'
+ import tintsJson from 'minecraft-data/minecraft-data/data/pc/1.16.2/tints.json'
+ 
+ // Handle both default and named export
+@@ -117,6 +118,10 @@ interface CachedBlockModel {
+   models: any // BlockModelPartsResolved
+   isCube: boolean
+   boundingBox: string
++  // The faces of the models, made at the first use (bakedModel.ts).
++  baked?: BakedFace[]
++  // For each face of a shader cube and each state next to it: is the face hidden?
++  cubeHiddenBy?: Array<Map<number, boolean>>
+   // Precomputed per-model variant
+   modelVariants: Array<{
+     model: any
+@@ -187,90 +192,10 @@ export function extractColumnHeightmap(wasmOutput: { heightmap?: ArrayLike<numbe
+   return out
+ }
+ 
+-function computeMesherVertexLight(world: World | undefined, ao: number, cornerLight15: number, faceDir: [number, number, number]): number {
+-  const shadingTheme = world?.config.shadingTheme ?? 'high-contrast'
+-  const cardinalLight = world?.config.cardinalLight ?? 'default'
+-  const sideShading = getSideShading(faceDir, shadingTheme, cardinalLight)
+-  return vertexLightFromAo(ao, cornerLight15, sideShading, shadingTheme)
+-}
+-
+-function vertexTintAoColor(world: World | undefined, tint: [number, number, number], ao: number, faceDir: [number, number, number]): [number, number, number] {
+-  const shadingTheme = world?.config.shadingTheme ?? 'high-contrast'
+-  const cardinalLight = world?.config.cardinalLight ?? 'default'
+-  const sideShading = getSideShading(faceDir, shadingTheme, cardinalLight)
+-  if (shadingTheme === 'high-contrast') {
+-    const f = sideShading * ((ao + 1) / 4)
+-    return [tint[0] * f, tint[1] * f, tint[2] * f]
+-  }
+-  const f = sideShading * (ao * 0.2 + 0.4)
+-  return [tint[0] * f, tint[1] * f, tint[2] * f]
+-}
+-
+ function sampleChannelLightAt(world: World, pos: Vec3): { block: number; sky: number } {
+   return world.getChannelLightNorm(pos)
+ }
+ 
+-function smoothChannelLightAt(
+-  world: World,
+-  cursor: Vec3,
+-  faceDir: [number, number, number],
+-  cornerOffset: [number, number, number],
+-  faceIdx: number
+-): { block: number; sky: number } {
+-  const neighbor = cursor.offset(faceDir[0], faceDir[1], faceDir[2])
+-  const base = sampleChannelLightAt(world, neighbor)
+-
+-  if (!world.config.smoothLighting) {
+-    return base
+-  }
+-
+-  const mask1 = [
+-    [1, 1, 0],
+-    [1, 1, 0],
+-    [1, 1, 0],
+-    [1, 1, 0],
+-    [1, 0, 1],
+-    [1, 0, 1]
+-  ][faceIdx]!
+-  const mask2 = [
+-    [0, 1, 1],
+-    [0, 1, 1],
+-    [1, 0, 1],
+-    [1, 0, 1],
+-    [0, 1, 1],
+-    [0, 1, 1]
+-  ][faceIdx]!
+-  const [cx, cy, cz] = cornerOffset
+-  const [fx, fy, fz] = faceDir
+-
+-  const shrink = (v: [number, number, number], mask: number[]) => {
+-    const out: [number, number, number] = [cx * mask[0]!, cy * mask[1]!, cz * mask[2]!]
+-    if (fx !== 0) out[0] = 0
+-    if (fy !== 0) out[1] = 0
+-    if (fz !== 0) out[2] = 0
+-    return out
+-  }
+-
+-  const s1 = shrink([cx, cy, cz], mask1)
+-  const s2 = shrink([cx, cy, cz], mask2)
+-  const c = shrink([cx, cy, cz], [1, 1, 1])
+-
+-  const samples = [
+-    base,
+-    sampleChannelLightAt(world, neighbor.offset(s1[0], s1[1], s1[2])),
+-    sampleChannelLightAt(world, neighbor.offset(s2[0], s2[1], s2[2])),
+-    sampleChannelLightAt(world, neighbor.offset(c[0], c[1], c[2]))
+-  ]
+-
+-  let blockSum = 0
+-  let skySum = 0
+-  for (const s of samples) {
+-    blockSum += s.block
+-    skySum += s.sky
+-  }
+-  return { block: blockSum / 4, sky: skySum / 4 }
+-}
+-
+ /**
+  * Model a server put on this position (`minecraft-web-client:blockmodels`, stored per column in `world.customBlockModels`).
+  * The Rust side only decides which blocks and faces are visible; the model is chosen here, the same way `World.getBlock`
+@@ -294,6 +219,10 @@ function getCachedBlockModel(
+   modelOverride?: string
+ ): CachedBlockModel | null {
+   const usePreflat = !!(world?.preflat && blockPos)
++  if (!usePreflat && !modelOverride) {
++    const known = (globalThis as any).__wasmBlockModelCache?.get(`${version}:${blockStateId}`)
++    if (known) return known
++  }
+   let blockName: string
+   let blockProps: Record<string, unknown>
+   if (usePreflat) {
+@@ -399,6 +328,20 @@ function getCachedBlockModel(
+   }
+ }
+ 
++function joinModelWords(groups: number[][]): ModelQuads {
++  const count = groups.reduce((sum, group) => sum + group.length, 0) / FACE_WORDS
++  const words = new Uint32Array(Math.ceil(count / ROW_FACES) * ROW_FACES * FACE_WORDS)
++  let at = 0
++  for (const group of groups) {
++    words.set(group, at)
++    at += group.length
++  }
++  return { words, count, groups: groups.map(group => group.length / FACE_WORDS), table: templateTable() }
++}
++
++// Always the same array: templateOf looks for the array.
++const NO_TINT: [number, number, number] = [1, 1, 1]
++
+ /**
+  * Get tint for a face (matching TypeScript logic)
+  */
+@@ -409,27 +352,27 @@ function getTint(
+   biome: string | undefined,
+   world: World | undefined
+ ): [number, number, number] {
+-  if (eFace.tintindex === undefined) return [1, 1, 1]
++  if (eFace.tintindex === undefined) return NO_TINT
+ 
+   if (eFace.tintindex === 0) {
+     if (blockName === 'redstone_wire') {
+       initializeTints()
+-      return tints.redstone[`${blockProps.power}`] || [1, 1, 1]
++      return tints.redstone[`${blockProps.power}`] || NO_TINT
+     } else if (blockName === 'birch_leaves' || blockName === 'spruce_leaves' || blockName === 'lily_pad') {
+       initializeTints()
+-      return tints.constant[blockName] || [1, 1, 1]
++      return tints.constant[blockName] || NO_TINT
+     } else if (blockName.includes('leaves') || blockName === 'vine') {
+       initializeTints()
+       notePendingTint(biome)
+-      return tints.foliage[biome || 'plains'] || [1, 1, 1]
++      return tints.foliage[biome || 'plains'] || NO_TINT
+     } else {
+       initializeTints()
+       notePendingTint(biome)
+-      return tints.grass[biome || 'plains'] || [1, 1, 1]
++      return tints.grass[biome || 'plains'] || NO_TINT
+     }
+   }
+ 
+-  return [1, 1, 1]
++  return NO_TINT
+ }
+ 
+ const ALWAYS_WATERLOGGED = new Set(['seagrass', 'tall_seagrass', 'kelp', 'kelp_plant', 'bubble_column'])
+@@ -439,6 +382,28 @@ const isBlockWaterlogged = (block: any) => {
+   return props?.waterlogged === true || props?.waterlogged === 'true' || ALWAYS_WATERLOGGED.has(block?.name)
+ }
+ 
++const CUBE_FACES = ['up', 'down', 'east', 'west', 'south', 'north'] as const
++
++// The parts of a block state that the loop below reads for each block.
++type StateInfo = { name: string, type: number, transparent: boolean, waterlogged: boolean }
++const stateInfos = new Map<number, StateInfo>()
++let stateInfosVersion = ''
++function getStateInfo (version: string, stateId: number, PrismarineBlock: any): StateInfo {
++  if (version !== stateInfosVersion) {
++    stateInfos.clear()
++    stateInfosVersion = version
++  }
++  let info = stateInfos.get(stateId)
++  if (!info) {
++    const block = PrismarineBlock.fromStateId(stateId, 1)
++    info = { name: block.name, type: block.type, transparent: block.transparent, waterlogged: isBlockWaterlogged(block) }
++    stateInfos.set(stateId, info)
++  }
++  return info
++}
++
++const reader = new SectionReader()
++
+ const getVec = (v: Vec3, dir: Vec3) => {
+   for (const coord of ['x', 'y', 'z'] as const) {
+     if (Math.abs((dir as any)[coord]) > 0) (v as any)[coord] = 0
+@@ -584,6 +549,8 @@ export type RenderWasmOptions = {
+    * Set false in parity tests that expect legacy vertex buffers only.
+    */
+   shaderCubes?: boolean
++  /** Give the opaque faces of the models in the compact form (modelQuadFormat.ts), not as vertices. */
++  modelQuads?: boolean
+ }
+ 
+ /**
+@@ -659,13 +626,20 @@ export function renderWasmOutputToGeometry(
+   const shaderCubesEnabled = options?.shaderCubes !== false
+   const [sectionOx, sectionOy, sectionOz] = sectionKey.split(',').map(v => parseInt(v, 10))
+   const shaderWordBuffer: number[] = []
++  const modelWords: number[][] = Array.from({ length: GROUPS }, () => [])
++  const sectionWord2 = ((sectionOy >> 4) + 4) << 25
++  const sectionWord3 = ((sectionOx >> 4) & 0xffff) | ((sectionOz >> 4) << 16)
+   const shaderResources = shaderCubesEnabled ? getShaderCubeResources() : null
++  const shadingTheme = world?.config.shadingTheme ?? 'high-contrast'
++  const cardinalLight = world?.config.cardinalLight ?? 'default'
++  const smoothLighting = !!world?.config.smoothLighting
++  if (world) reader.start(world, sectionOx, sectionOy, sectionOz)
+ 
+   for (const block of wasmOutput.blocks) {
+     const [bx, by, bz] = block.position
+     const blockStateId = block.block_state_id
+ 
+-    const prismBlock = PrismarineBlock.fromStateId(blockStateId, 1)
++    const prismBlock = getStateInfo(version, blockStateId, PrismarineBlock)
+ 
+     let biome: string | undefined
+     if (world) {
+@@ -674,7 +648,7 @@ export function renderWasmOutputToGeometry(
+     }
+ 
+     if (world) {
+-      const waterlogged = prismBlock.name !== 'water' && prismBlock.name !== 'lava' && isBlockWaterlogged(prismBlock)
++      const waterlogged = prismBlock.name !== 'water' && prismBlock.name !== 'lava' && prismBlock.waterlogged
+ 
+       if (prismBlock.name === 'water' || waterlogged) {
+         liquidQueue.push({
+@@ -705,8 +679,6 @@ export function renderWasmOutputToGeometry(
+     const cachedModel = getCachedBlockModel(blockStateId, version, blockProvider, PrismarineBlock, world, { x: bx, y: by, z: bz }, modelOverride)
+     if (!cachedModel) continue
+ 
+-    const neighborStateIdCache = new Map<string, number | null>()
+-
+     // an overridden block is built from its model below: shader cubes take the texture of the block state, not of the model
+     if (shaderResources && !modelOverride) {
+       const modelVars = cachedModel.models[0]
+@@ -717,31 +689,19 @@ export function renderWasmOutputToGeometry(
+ 
+         let forceCullMask = 0
+         if (world && cachedModel.isCube) {
+-          const shaderCubeFaceNameToIndex: Record<string, number> = {
+-            up: 0,
+-            down: 1,
+-            east: 2,
+-            west: 3,
+-            south: 4,
+-            north: 5
+-          }
+-          for (const faceName of ['up', 'down', 'east', 'west', 'south', 'north'] as const) {
+-            const faceIdx = shaderCubeFaceNameToIndex[faceName]
++          for (let faceIdx = 0; faceIdx < 6; faceIdx++) {
+             if ((block.visible_faces & (1 << faceIdx)) === 0) continue
++            const faceName = CUBE_FACES[faceIdx]!
+             const dir = elemFaces[faceName].dir as [number, number, number]
+-            const dirKey = `${dir[0]},${dir[1]},${dir[2]}`
+-            let neighborStateId = neighborStateIdCache.get(dirKey)
+-            if (neighborStateId === undefined) {
+-              const neighborBlock = world.getBlock(new Vec3(bx, by, bz).offset(...dir))
+-              neighborStateId = neighborBlock?.stateId ?? null
+-              neighborStateIdCache.set(dirKey, neighborStateId)
+-            }
+-            if (
+-              neighborStateId !== null &&
+-              faceIsCulled(version, element, faceName, neighborStateId, { stateId: blockStateId, name: prismBlock.name }, blockProvider, dir, null)
+-            ) {
+-              forceCullMask |= 1 << faceIdx
++            const neighborStateId = reader.stateId(bx + dir[0], by + dir[1], bz + dir[2])
++            if (neighborStateId === null) continue
++            const hiddenBy = ((cachedModel.cubeHiddenBy ??= [])[faceIdx] ??= new Map())
++            let hidden = hiddenBy.get(neighborStateId)
++            if (hidden === undefined) {
++              hidden = faceIsCulled(version, element, faceName, neighborStateId, { stateId: blockStateId, name: prismBlock.name }, blockProvider, dir, null)
++              hiddenBy.set(neighborStateId, hidden)
+             }
++            if (hidden) forceCullMask |= 1 << faceIdx
+           }
+         }
+ 
+@@ -766,7 +726,7 @@ export function renderWasmOutputToGeometry(
+           shaderWordBuffer
+         )
+         if (emitted) {
+-          if (isClientLightProbeBlock(bx, by, bz)) {
++          if (isClientLightProbeSection(sectionKey) && isClientLightProbeBlock(bx, by, bz)) {
+             console.log('[lightProbe:shaderCube]', {
+               time: Date.now(),
+               position: [bx, by, bz],
+@@ -800,267 +760,136 @@ export function renderWasmOutputToGeometry(
+     const tgtUv = routeToBlend ? blockBlendUvs : uvs
+     const tgtIdx = routeToBlend ? blockBlendIndices : indices
+ 
+-    const faceNameToIndex: Record<string, number> = {
+-      up: 0,
+-      down: 1,
+-      east: 2,
+-      west: 3,
+-      south: 4,
+-      north: 5
+-    }
+-
+-    const dirKeyToIndex: Record<string, number> = {
+-      '0,1,0': 0,
+-      '0,-1,0': 1,
+-      '1,0,0': 2,
+-      '-1,0,0': 3,
+-      '0,0,1': 4,
+-      '0,0,-1': 5
+-    }
+-
+-    const wasmFaceOrder = ['up', 'down', 'east', 'west', 'south', 'north']
+-    const wasmFaceToDataIndex: Record<number, number> = {}
+-    let dataIndex = 0
+-    for (const faceName of wasmFaceOrder) {
+-      const faceIdx = faceNameToIndex[faceName]
+-      if ((block.visible_faces & (1 << faceIdx)) !== 0) {
+-        wasmFaceToDataIndex[faceIdx] = dataIndex++
+-      }
+-    }
+-
+-    const swayBase = foliageSwayBase(cachedModel.blockName, cachedModel.blockProps, cachedModel.isCube)
+-
+-    for (const modelVars of models ?? []) {
+-      const model = modelVars[0]
+-      if (!model) continue
+-
+-      let globalMatrix = null as any
+-      let globalShift = null as any
+-      for (const axis of ['x', 'y', 'z'] as const) {
+-        if (axis in model) {
+-          globalMatrix = globalMatrix
+-            ? matmulmat3(globalMatrix, buildRotationMatrix(axis, -(model[axis] ?? 0)))
+-            : buildRotationMatrix(axis, -(model[axis] ?? 0))
++    // The WASM output has data only for the visible faces, in the order of
++    // the face numbers.
++    const visibleFaces = block.visible_faces
++    const lx = bx & 15
++    const ly = by & 15
++    const lz = bz & 15
++
++    for (const face of (cachedModel.baked ??= bakeModels(cachedModel))) {
++      const { faceIdx, dir, normal, vertices, uvs: faceUvs, doAO } = face
++
++      // `visible_faces` is a cell-boundary occlusion mask, so it may only cull faces
++      // that vanilla considers cullable at all — i.e. faces that declare `cullface`.
++      // Inset faces without it (a stair riser) are always drawn.
++      // faceIdx is undefined for a diagonal face (a sign at 45 degrees): there is no
++      // mask and no light in the WASM output for it.
++      if (face.cullface) {
++        if (faceIdx !== undefined && (visibleFaces & (1 << faceIdx)) === 0) continue
++        if (world) {
++          const neighborStateId = reader.stateId(bx + dir[0], by + dir[1], bz + dir[2])
++          if (neighborStateId !== null) {
++            let hidden = face.hiddenBy.get(neighborStateId)
++            if (hidden === undefined) {
++              hidden = faceIsCulled(version, face.element, face.faceName, neighborStateId, { stateId: blockStateId, name: prismBlock.name }, blockProvider, dir, face.globalMatrix)
++              face.hiddenBy.set(neighborStateId, hidden)
++            }
++            if (hidden) continue
++          }
+         }
+       }
+-      if (globalMatrix) {
+-        globalShift = [8, 8, 8]
+-        globalShift = vecsub3(globalShift, matmul3(globalMatrix, globalShift))
+-      }
+ 
+-      // Mirror JS mesher: doAO = model.ao ?? block.boundingBox !== 'empty'.
+-      // When false, faces skip AO but still use flat block/sky light from the
+-      // neighbor cell (see models.ts baseChannels), not full-bright defaults.
+-      const doAO = (model as any).ao ?? cachedModel.boundingBox !== 'empty'
++      let aoValuesRaw: number[] | undefined
++      let skyValuesRaw: number[] | undefined
++      let blockValuesRaw: number[] | undefined
++      let lightValuesRaw: number[] | undefined
++      const useModelLighting = face.modelLighting && world !== undefined
++      if (!useModelLighting && faceIdx !== undefined && (visibleFaces & (1 << faceIdx)) !== 0) {
++        let faceDataIndex = 0
++        for (let i = 0; i < faceIdx; i++) if ((visibleFaces & (1 << i)) !== 0) faceDataIndex++
++        aoValuesRaw = block.ao_data[faceDataIndex]
++        skyValuesRaw = block.sky_light_data?.[faceDataIndex]
++        blockValuesRaw = block.block_light_data?.[faceDataIndex]
++        lightValuesRaw = block.light_data?.[faceDataIndex]
++      }
+ 
+-      for (const element of model.elements ?? []) {
+-        let localMatrix = null as any
+-        let localShift = null as any
+-        if (element.rotation) {
+-          ;({ localMatrix, localShift } = buildElementRotation(element.rotation))
++      const tint = getTint(face.eFace, cachedModel.blockName, cachedModel.blockProps, biome, world)
++      const sideShading = getSideShading(dir, shadingTheme, cardinalLight)
++
++      let faceSky = 1
++      let faceBlock = 0
++      let smooth = false
++      if (useModelLighting) {
++        if (doAO) {
++          // The light of the cell in front of the face is a part of each corner.
++          reader.light(bx + dir[0], by + dir[1], bz + dir[2])
++          smooth = smoothLighting
++        } else {
++          reader.light(bx + face.lightCell[0], by + face.lightCell[1], bz + face.lightCell[2])
+         }
++        faceSky = reader.sky
++        faceBlock = reader.block
++      }
+ 
+-        // eslint-disable-next-line guard-for-in
+-        for (const faceName in element.faces) {
+-          const matchingEFace = element.faces[faceName]
+-          const { dir, corners, mask1, mask2 } = elemFaces[faceName]
+-
+-          const transformedDir = matmul3(globalMatrix, dir)
+-          const transformedDirI: [number, number, number] = [Math.round(transformedDir[0]), Math.round(transformedDir[1]), Math.round(transformedDir[2])]
+-          const dirKey = `${transformedDirI[0]},${transformedDirI[1]},${transformedDirI[2]}`
+-          // faceIdx may be undefined for diagonal-rotated faces (e.g. signs at 45/135/225/315 deg).
+-          // Such faces are not representable in the 6-axis WASM visible_faces / ao_data / light_data
+-          // arrays. We still emit them (mirrors JS mesher behavior); cullface and AO/light data
+-          // lookups are skipped, and the model-lighting fallback below derives AO/light by
+-          // sampling neighbors via transformedDirI (its rounded form, same as for cardinal axes).
+-          const faceIdx = dirKeyToIndex[dirKey]
+-
+-          const minx = element.from[0]
+-          const miny = element.from[1]
+-          const minz = element.from[2]
+-          const maxx = element.to[0]
+-          const maxy = element.to[1]
+-          const maxz = element.to[2]
+-
+-          // `visible_faces` is a cell-boundary occlusion mask, so it may only cull faces
+-          // that vanilla considers cullable at all — i.e. faces that declare `cullface`.
+-          // Inset faces without it (a stair riser) are always drawn. Removing this guard
+-          // is what broke issue #81 in 7ce1ebb.
+-          if (matchingEFace.cullface && faceIdx !== undefined && (block.visible_faces & (1 << faceIdx)) === 0) {
+-            continue
+-          }
+-
+-          if (matchingEFace.cullface && world) {
+-            let neighborStateId = neighborStateIdCache.get(dirKey)
+-            if (neighborStateId === undefined) {
+-              const neighborBlock = world.getBlock(new Vec3(bx, by, bz).offset(...transformedDirI))
+-              neighborStateId = neighborBlock?.stateId ?? null
+-              neighborStateIdCache.set(dirKey, neighborStateId)
+-            }
+-            if (
+-              neighborStateId !== null &&
+-              faceIsCulled(
+-                version,
+-                element,
+-                faceName,
+-                neighborStateId,
+-                { stateId: blockStateId, name: prismBlock.name },
+-                blockProvider,
+-                transformedDirI,
+-                globalMatrix
+-              )
+-            ) {
+-              continue
++      const template = options?.modelQuads && !routeToBlend ? templateOf(face, tint, sideShading) : -1
++      let word1 = 0
++      let word2 = sectionWord2
++
++      const baseIndex = tgtPos.length / 3
++      let ao0 = 3
++      let ao1 = 3
++      let ao2 = 3
++      let ao3 = 3
++      for (let corner = 0; corner < 4; corner++) {
++        let ao = 3
++        let skyLightNorm = faceSky
++        let blockLightNorm = faceBlock
++        if (doAO && useModelLighting) {
++          const cells = face.shadeCells
++          const at = corner * 9
++          const side1 = reader.solid(bx + cells[at]!, by + cells[at + 1]!, bz + cells[at + 2]!)
++          const side2 = reader.solid(bx + cells[at + 3]!, by + cells[at + 4]!, bz + cells[at + 5]!)
++          ao = side1 && side2 ? 0 : 3 - (side1 + side2 + reader.solid(bx + cells[at + 6]!, by + cells[at + 7]!, bz + cells[at + 8]!))
++          if (smooth) {
++            const lights = face.lightCells
++            for (let cell = at; cell < at + 9; cell += 3) {
++              reader.light(bx + lights[cell]!, by + lights[cell + 1]!, bz + lights[cell + 2]!)
++              skyLightNorm += reader.sky
++              blockLightNorm += reader.block
+             }
++            skyLightNorm /= 4
++            blockLightNorm /= 4
+           }
+-
+-          const faceDataIndex = faceIdx === undefined ? undefined : wasmFaceToDataIndex[faceIdx]
+-          const aoValuesRaw = faceDataIndex === undefined ? undefined : block.ao_data[faceDataIndex]
+-          const skyValuesRaw = faceDataIndex === undefined ? undefined : block.sky_light_data?.[faceDataIndex]
+-          const blockValuesRaw = faceDataIndex === undefined ? undefined : block.block_light_data?.[faceDataIndex]
+-          const lightValuesRaw = faceDataIndex === undefined ? undefined : block.light_data?.[faceDataIndex]
+-
+-          const texture = matchingEFace.texture as any
+-          const u = texture.u || 0
+-          const v = texture.v || 0
+-          const su = texture.su || 1
+-          const sv = texture.sv || 1
+-
+-          let r = matchingEFace.rotation || 0
+-          if (faceName === 'down') {
+-            r += 180
+-          }
+-          const uvcs = Math.cos((r * Math.PI) / 180)
+-          const uvsn = -Math.sin((r * Math.PI) / 180)
+-
+-          const tint = getTint(matchingEFace, cachedModel.blockName, cachedModel.blockProps, biome, world)
+-
+-          const useModelLighting = (!cachedModel.isCube || globalMatrix != null) && world
+-          if (isClientLightProbeBlock(bx, by, bz)) {
+-            console.log('[lightProbe:face]', {
+-              time: Date.now(),
+-              position: [bx, by, bz],
+-              faceName,
+-              blockStateId,
+-              name: prismBlock.name,
+-              isCube: cachedModel.isCube,
+-              rotated: globalMatrix != null,
+-              useModelLighting: Boolean(useModelLighting),
+-              wasmSky: skyValuesRaw ? [...skyValuesRaw] : null,
+-              jsNeighborSky: world?.getChannelLightNorm(new Vec3(bx, by, bz).offset(...transformedDirI)).sky
+-            })
++        } else if (doAO) {
++          ao = aoValuesRaw?.[corner] ?? 3
++          if (skyValuesRaw && blockValuesRaw) {
++            skyLightNorm = skyValuesRaw[corner] ?? 1
++            blockLightNorm = blockValuesRaw[corner] ?? 0
++          } else {
++            skyLightNorm = lightValuesRaw?.[corner] ?? 1
++            blockLightNorm = 0
+           }
+-          // block-local corners (0..1), also used for the light cell below
+-          const faceVertices = corners.map(pos => {
+-            const vertex = [pos[0] ? maxx : minx, pos[1] ? maxy : miny, pos[2] ? maxz : minz]
+-            return vecadd3(matmul3(globalMatrix, vecadd3(matmul3(localMatrix, vertex), localShift)), globalShift).map(v => v / 16)
+-          })
+-          const lightCell = faceLightCellOffset(transformedDirI, faceVertices)
+-          const baseChannels = useModelLighting ? world.getChannelLightNorm(new Vec3(bx, by, bz).offset(lightCell[0], lightCell[1], lightCell[2])) : null
+-
+-          const baseIndex = tgtPos.length / 3
+-          const computedAoValues = [3, 3, 3, 3]
+-          for (let cornerIdx = 0; cornerIdx < 4; cornerIdx++) {
+-            const pos = corners[cornerIdx]
+-
+-            const vertex = faceVertices[cornerIdx]!
+-
+-            const worldPos = [vertex[0] + (bx & 15) - 8, vertex[1] + (by & 15) - 8, vertex[2] + (bz & 15) - 8]
+-
+-            tgtPos.push(...worldPos)
+-
+-            tgtNorm.push(transformedDir[0], transformedDir[1], transformedDir[2])
+-
+-            let ao = 3
+-            let skyLightNorm = baseChannels?.sky ?? 1
+-            let blockLightNorm = baseChannels?.block ?? 0
+-            const faceDir = transformedDirI as [number, number, number]
+-
+-            if (!doAO) {
+-              computedAoValues[cornerIdx] = 3
+-            } else if (useModelLighting) {
+-              const cursor = new Vec3(bx, by, bz)
+-
+-              const dx = pos[0] * 2 - 1
+-              const dy = pos[1] * 2 - 1
+-              const dz = pos[2] * 2 - 1
+-
+-              const cornerDir = matmul3(globalMatrix, [dx, dy, dz])
+-              const side1Dir = matmul3(globalMatrix, [dx * mask1[0], dy * mask1[1], dz * mask1[2]])
+-              const side2Dir = matmul3(globalMatrix, [dx * mask2[0], dy * mask2[1], dz * mask2[2]])
+-
+-              const cornerDirI: [number, number, number] = [Math.round(cornerDir[0]), Math.round(cornerDir[1]), Math.round(cornerDir[2])]
+-              const side1DirI: [number, number, number] = [Math.round(side1Dir[0]), Math.round(side1Dir[1]), Math.round(side1Dir[2])]
+-              const side2DirI: [number, number, number] = [Math.round(side2Dir[0]), Math.round(side2Dir[1]), Math.round(side2Dir[2])]
+-
+-              const side1 = world.getBlock(cursor.offset(side1DirI[0], side1DirI[1], side1DirI[2]))
+-              const side2 = world.getBlock(cursor.offset(side2DirI[0], side2DirI[1], side2DirI[2]))
+-              const corner = world.getBlock(cursor.offset(cornerDirI[0], cornerDirI[1], cornerDirI[2]))
+-
+-              const side1Block = world.shouldMakeAo(side1) ? 1 : 0
+-              const side2Block = world.shouldMakeAo(side2) ? 1 : 0
+-              const cornerBlock = world.shouldMakeAo(corner) ? 1 : 0
+-
+-              ao = side1Block && side2Block ? 0 : 3 - (side1Block + side2Block + cornerBlock)
+-              computedAoValues[cornerIdx] = ao
+-
+-              const cornerDirL = matmul3(globalMatrix, [dx, dy, dz])
+-              const cornerOffsetI: [number, number, number] = [Math.round(cornerDirL[0]), Math.round(cornerDirL[1]), Math.round(cornerDirL[2])]
+-              const channels = smoothChannelLightAt(world, cursor, faceDir, cornerOffsetI, faceIdx ?? 0)
+-              skyLightNorm = channels.sky
+-              blockLightNorm = channels.block
+-            } else {
+-              const aoValues = aoValuesRaw ?? [3, 3, 3, 3]
+-
+-              ao = aoValues[cornerIdx] ?? 3
+-              computedAoValues[cornerIdx] = ao
+-
+-              if (skyValuesRaw && blockValuesRaw) {
+-                skyLightNorm = skyValuesRaw[cornerIdx] ?? 1
+-                blockLightNorm = blockValuesRaw[cornerIdx] ?? 0
+-              } else {
+-                const combined = lightValuesRaw?.[cornerIdx] ?? 1
+-                skyLightNorm = combined
+-                blockLightNorm = 0
+-              }
+-            }
+-
+-            const tintAo = vertexTintAoColor(world, tint, ao, faceDir)
+-            tgtCol.push(tintAo[0], tintAo[1], tintAo[2])
+-            tgtSky.push(skyLightNorm)
+-            tgtBlock.push(blockLightNorm)
+-            if (isClientLightProbeBlock(bx, by, bz)) {
+-              console.log('[lightProbe:vertex]', {
+-                time: Date.now(),
+-                position: [bx, by, bz],
+-                faceName,
+-                cornerIdx,
+-                useModelLighting: Boolean(useModelLighting),
+-                skyLightNorm,
+-                blockLightNorm
+-              })
+-            }
++        }
++        if (template >= 0) {
++          word1 |= (packLight(skyLightNorm) << (corner * 6)) | (ao << (24 + corner * 2))
++          word2 |= packLight(blockLightNorm) << (corner * 6)
++          continue
++        }
+ 
+-            const baseu = (pos[3] - 0.5) * uvcs - (pos[4] - 0.5) * uvsn + 0.5
+-            const basev = (pos[3] - 0.5) * uvsn + (pos[4] - 0.5) * uvcs + 0.5
+-            const [tagu, tagv] = tagFoliageUv(baseu, basev, foliageSwayLevel(swayBase, vertex[1]!))
+-            const finalU = tagu * su + u
+-            const finalV = tagv * sv + v
+-            tgtUv.push(finalU, finalV)
+-          }
++        if (corner === 0) ao0 = ao
++        else if (corner === 1) ao1 = ao
++        else if (corner === 2) ao2 = ao
++        else ao3 = ao
++
++        const shade = sideShading * (shadingTheme === 'high-contrast' ? (ao + 1) / 4 : ao * 0.2 + 0.4)
++        tgtPos.push(vertices[corner * 3]! + lx - 8, vertices[corner * 3 + 1]! + ly - 8, vertices[corner * 3 + 2]! + lz - 8)
++        tgtNorm.push(normal[0], normal[1], normal[2])
++        tgtCol.push(tint[0] * shade, tint[1] * shade, tint[2] * shade)
++        tgtSky.push(skyLightNorm)
++        tgtBlock.push(blockLightNorm)
++        tgtUv.push(faceUvs[corner * 2]!, faceUvs[corner * 2 + 1]!)
++      }
+ 
+-          const aoValues = computedAoValues
++      if (template >= 0) {
++        modelWords[face.group]!.push(lx | (ly << 4) | (lz << 8) | (template << 12), word1, word2, sectionWord3)
++        continue
++      }
+ 
+-          let tri1: number[], tri2: number[]
+-          if (doAO && aoValues[0] + aoValues[3] >= aoValues[1] + aoValues[2]) {
+-            tri1 = [baseIndex, baseIndex + 3, baseIndex + 2]
+-            tri2 = [baseIndex, baseIndex + 1, baseIndex + 3]
+-          } else {
+-            tri1 = [baseIndex, baseIndex + 1, baseIndex + 2]
+-            tri2 = [baseIndex + 2, baseIndex + 1, baseIndex + 3]
+-          }
+-          tgtIdx.push(...tri1, ...tri2)
+-        }
++      if (doAO && ao0 + ao3 >= ao1 + ao2) {
++        tgtIdx.push(baseIndex, baseIndex + 3, baseIndex + 2, baseIndex, baseIndex + 1, baseIndex + 3)
++      } else {
++        tgtIdx.push(baseIndex, baseIndex + 1, baseIndex + 2, baseIndex + 2, baseIndex + 1, baseIndex + 3)
+       }
+     }
+   }
+@@ -1138,7 +967,8 @@ export function renderWasmOutputToGeometry(
+           }
+         }
+       : {}),
+-    ...(shaderCubes ? { shaderCubes } : {})
++    ...(shaderCubes ? { shaderCubes } : {}),
++    ...(modelWords.some(words => words.length > 0) ? { modelQuads: joinModelWords(modelWords) } : {})
+   }
+ 
+   log(`[WASM] Final geometry summary:`)
+@@ -1186,7 +1016,7 @@ export function renderWasmOutputToGeometry(
+ export function splitColumnWasmOutputToSections(
+   fullColumnOutput: WasmGeometryOutput,
+   requestedSectionKeys: Array<{ x: number; y: number; z: number }>,
+-  ctx: { version: string; world?: World; sectionHeight?: number; shaderCubes?: boolean }
++  ctx: { version: string; world?: World; sectionHeight?: number; shaderCubes?: boolean; modelQuads?: boolean }
+ ): Map<string, { exported: ExportedSection; blocksCount: number }> {
+   const { version, world } = ctx
+   const sectionHeight = ctx.sectionHeight ?? SECTION_HEIGHT
+@@ -1223,7 +1053,7 @@ export function splitColumnWasmOutputToSections(
+ 
+     const sectionKey = `${x},${y},${z}`
+     const sectionPosition = { x: x + 8, y: y + 8, z: z + 8 }
+-    const exported = renderWasmOutputToGeometry(sectionView, version, sectionKey, sectionPosition, world, { sectionHeight, shaderCubes: ctx.shaderCubes })
++    const exported = renderWasmOutputToGeometry(sectionView, version, sectionKey, sectionPosition, world, { sectionHeight, shaderCubes: ctx.shaderCubes, modelQuads: ctx.modelQuads })
+     out.set(sectionKey, { exported, blocksCount: sectionBlocks.length })
+   }
+ 
+diff --git a/src/wasm-mesher/bridge/sectionReader.ts b/src/wasm-mesher/bridge/sectionReader.ts
+new file mode 100644
+index 0000000..29555c5
+--- /dev/null
++++ b/src/wasm-mesher/bridge/sectionReader.ts
+@@ -0,0 +1,90 @@
++import { Vec3 } from 'vec3'
++import type { World } from '../../mesher-shared/world'
++
++// The blocks and the light in and around one section. A cell is read from
++// the world one time, when it is necessary; all the faces that use the cell
++// get the same values.
++const SIZE = 18
++const cursor = new Vec3(0, 0, 0)
++
++const HAS_BLOCK = 1
++const SOLID = 2
++const HAS_LIGHT = 4
++
++export class SectionReader {
++  private world!: World
++  private x = 0
++  private y = 0
++  private z = 0
++  private readonly known = new Uint8Array(SIZE * SIZE * SIZE)
++  private readonly states = new Int32Array(SIZE * SIZE * SIZE)
++  private readonly skies = new Float64Array(SIZE * SIZE * SIZE)
++  private readonly blocks = new Float64Array(SIZE * SIZE * SIZE)
++  /** The light of the last call of light(). */
++  sky = 1
++  block = 0
++
++  /** Start a new section. The arguments are the first block of the section. */
++  start (world: World, x: number, y: number, z: number) {
++    this.world = world
++    this.x = x - 1
++    this.y = y - 1
++    this.z = z - 1
++    this.known.fill(0)
++  }
++
++  /** The index of a cell, or -1 for a position that is too far away. */
++  private index (x: number, y: number, z: number) {
++    const dx = x - this.x
++    const dy = y - this.y
++    const dz = z - this.z
++    if (!(dx >= 0 && dx < SIZE && dy >= 0 && dy < SIZE && dz >= 0 && dz < SIZE)) return -1
++    return (dy * SIZE + dz) * SIZE + dx
++  }
++
++  private readBlock (index: number, x: number, y: number, z: number) {
++    cursor.x = x
++    cursor.y = y
++    cursor.z = z
++    const block = this.world.getBlock(cursor)
++    this.states[index] = block?.stateId ?? -1
++    this.known[index] |= this.world.shouldMakeAo(block) ? HAS_BLOCK | SOLID : HAS_BLOCK
++  }
++
++  /** The state number of a block, or null if its column is not loaded. */
++  stateId (x: number, y: number, z: number): number | null {
++    const index = this.index(x, y, z)
++    if (index < 0) return this.world.getBlock(new Vec3(x, y, z))?.stateId ?? null
++    if ((this.known[index]! & HAS_BLOCK) === 0) this.readBlock(index, x, y, z)
++    const state = this.states[index]!
++    return state < 0 ? null : state
++  }
++
++  /** 1 if the block makes a shade on the faces near it, else 0. */
++  solid (x: number, y: number, z: number): 0 | 1 {
++    const index = this.index(x, y, z)
++    if (index < 0) return this.world.shouldMakeAo(this.world.getBlock(new Vec3(x, y, z))) ? 1 : 0
++    if ((this.known[index]! & HAS_BLOCK) === 0) this.readBlock(index, x, y, z)
++    return (this.known[index]! & SOLID) === 0 ? 0 : 1
++  }
++
++  /** Read the light of a cell into this.sky and this.block. */
++  light (x: number, y: number, z: number) {
++    const index = this.index(x, y, z)
++    if (index >= 0 && (this.known[index]! & HAS_LIGHT) !== 0) {
++      this.sky = this.skies[index]!
++      this.block = this.blocks[index]!
++      return
++    }
++    cursor.x = x
++    cursor.y = y
++    cursor.z = z
++    const light = this.world.getChannelLightNorm(cursor)
++    this.sky = light.sky
++    this.block = light.block
++    if (index < 0) return
++    this.skies[index] = light.sky
++    this.blocks[index] = light.block
++    this.known[index] |= HAS_LIGHT
++  }
++}
+diff --git a/src/wasm-mesher/worker/mesherWasm.ts b/src/wasm-mesher/worker/mesherWasm.ts
+index d045bff..d3efda6 100644
+--- a/src/wasm-mesher/worker/mesherWasm.ts
++++ b/src/wasm-mesher/worker/mesherWasm.ts
+@@ -1,8 +1,10 @@
++import PrismarineBlockLoader from 'prismarine-block'
+ import { Vec3 } from 'vec3'
+ import { setClientLightProbePositions } from '../../lighting/debug/clientLightProbe'
+ import { convertChunkToWasm, getBlockMeta, getGlobalPaletteBits, type ChunkConversionResult } from '../bridge/convertChunk'
+ import { extractColumnHeightmap, pendingTintSections, registerInfiniteBiome, splitColumnWasmOutputToSections } from '../bridge/render-from-wasm'
+ import { createGeometryIndexArray } from '../bridge/geometryIndices'
++import { takeNewTemplates } from '../bridge/modelQuadTemplates'
+ import { setBlockStatesData as setMesherData } from '../../mesher-shared/models'
+ import { defaultMesherConfig, type MesherGeometryOutput, SECTION_HEIGHT } from '../../mesher-shared/shared'
+ import { SHADER_CUBES_FORMAT_VERSION } from '../../mesher-shared/shaderCubeFormat'
+@@ -174,6 +176,21 @@ if (globalThis.module && module.require) {
+ let workerIndex = 0
+ let config = defaultMesherConfig
+ let version = '1.16.5'
++// For each state number: is the block a sign, a head or a banner? A server
++// can give a different name to a block (customBlockModels); then each block
++// is read.
++const metadataStates = new Map<number, boolean>()
++function needsBlockEntityMetadata (stateId: number) {
++  if (world.customBlockModels.size > 0) return true
++  let needed = metadataStates.get(stateId)
++  if (needed === undefined) {
++    const name = PrismarineBlockLoader(world.config.version).fromStateId(stateId, 1)?.name ?? ''
++    needed = /sign|_head|_banner/.test(name)
++    metadataStates.set(stateId, needed)
++  }
++  return needed
++}
++
+ let world: World // chunkKey -> chunk data
+ let dirtySections = new Map<string, number>()
+ let viewerChunk: { x: number; z: number } | null = null
+@@ -950,6 +967,7 @@ const handleMessage = async (data: any) => {
+ 
+   if (data.config) {
+     config = { ...config, ...data.config }
++    if (config.version && config.version !== version) metadataStates.clear()
+     version = config.version || version
+     world ??= new World(version)
+     world.config = { ...world.config, ...data.config }
+@@ -1808,8 +1826,11 @@ async function processColumnTickInner() {
+           version,
+           world,
+           sectionHeight,
+-          shaderCubes: config?.shaderCubeBlocks === true
++          shaderCubes: config?.shaderCubeBlocks === true,
++          modelQuads: config?.shaderCubeBlocks === true
+         })
++        const newTemplates = takeNewTemplates()
++        if (newTemplates) postMessage(newTemplates, [newTemplates.data.buffer])
+ 
+         // Push heightmap from the WASM column output. With column meshing as
+         // the only WASM path, the main thread does not request heightmaps
+@@ -1880,11 +1901,15 @@ async function processColumnTickInner() {
+           for (cursor.y = sy; cursor.y < sy + sectionHeight; cursor.y++) {
+             for (cursor.z = sz; cursor.z < sz + 16; cursor.z++) {
+               for (cursor.x = sx; cursor.x < sx + 16; cursor.x++) {
+-                const b = world.getBlock(cursor)
+-                if (!b) continue
+-                if (occludingLookup[b.stateId]) {
++                // The full block is necessary only for a sign, a head or a banner.
++                const stateId = world.getStateId(cursor)
++                if (stateId === undefined) continue
++                if (occludingLookup[stateId]) {
+                   visGraph.setOpaque(cursor.x - sx, cursor.y - sy, cursor.z - sz)
+                 }
++                if (!needsBlockEntityMetadata(stateId)) continue
++                const b = world.getBlock(cursor)
++                if (!b) continue
+                 collectBlockEntityMetadata(b, cursor.x, cursor.y, cursor.z, beTarget, beOpts, world)
+               }
+             }
+@@ -1907,7 +1932,7 @@ async function processColumnTickInner() {
+         const hasBlendMesh = (exported?.blendGeometry?.indices.length ?? 0) > 0
+         const hasLegacyMesh = hasOpaqueMesh || hasBlendMesh
+         const hasShaderCubes = (exported?.shaderCubes?.count ?? 0) > 0
+-        if (exported && (hasLegacyMesh || hasShaderCubes)) {
++        if (exported && (hasLegacyMesh || hasShaderCubes || exported.modelQuads)) {
+           const indices = createGeometryIndexArray(exported.geometry.indices)
+           const using32Array = indices instanceof Uint32Array
+           geometry = {
+@@ -1951,6 +1976,7 @@ async function processColumnTickInner() {
+               formatVersion: SHADER_CUBES_FORMAT_VERSION
+             }
+           }
++          geometry.modelQuads = exported.modelQuads
+           if (exported.blendGeometry && hasBlendMesh) {
+             geometry.blend = {
+               positions: new Float32Array(exported.blendGeometry.positions),
+@@ -1979,7 +2005,8 @@ async function processColumnTickInner() {
+             geometry.blend?.uvs?.buffer,
+             //@ts-ignore
+             geometry.blend?.indices?.buffer,
+-            geometry.shaderCubes?.words?.buffer
++            geometry.shaderCubes?.words?.buffer,
++            geometry.modelQuads?.words?.buffer
+           ].filter(Boolean)
+         } else {
+           geometry = makeEmptyColumnGeometry(sx, sy, sz, sectionHeight, false)

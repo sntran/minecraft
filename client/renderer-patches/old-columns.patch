@@ -1,0 +1,102 @@
+diff --git a/src/lib/worldrendererCommon.ts b/src/lib/worldrendererCommon.ts
+index e156bd6..d7a4468 100644
+--- a/src/lib/worldrendererCommon.ts
++++ b/src/lib/worldrendererCommon.ts
+@@ -702,6 +702,18 @@ export abstract class WorldRendererCommon<WorkerSend = any, WorkerReceive = any>
+     this.isProcessingQueue = false
+   }
+ 
++  /**
++   * How often each column was removed. A worker sends this number with its results. After a change of the dimension, results of the
++   * old dimension can arrive when the new column at the same place is already here; without the check, they stayed as ghost blocks.
++   */
++  private readonly columnUnloads = new Map<string, number>()
++
++  private isOfOldColumn(data: { type: string; key?: string; columnUnloads?: number }): boolean {
++    if ((data.type !== 'geometry' && data.type !== 'sectionFinished') || data.columnUnloads === undefined) return false
++    const [x, , z] = data.key!.split(',')
++    return data.columnUnloads !== (this.columnUnloads.get(`${x},${z}`) ?? 0)
++  }
++
+   handleMessage(rawData: any) {
+     const data = rawData as MesherMainEvent & {
+       worldGeneration?: number
+@@ -714,7 +726,7 @@ export abstract class WorldRendererCommon<WorkerSend = any, WorkerReceive = any>
+       modelQuadTable.add(rawData)
+       return
+     }
+-    if (!this.active) return
++    if (!this.active || this.isOfOldColumn(rawData)) return
+     if (isClientLightTraceMessage(rawData)) {
+       ingestRemoteClientLightTraceMessage(rawData)
+       return
+@@ -981,6 +993,7 @@ export abstract class WorldRendererCommon<WorkerSend = any, WorkerReceive = any>
+   abstract updateShowChunksBorder(value: boolean): void
+ 
+   resetWorld() {
++    this.columnUnloads.clear()
+     this.lightCoordinator.interactiveSections.clear()
+     // destroy workers
+     for (const worker of this.workers) {
+@@ -1192,9 +1205,11 @@ export abstract class WorldRendererCommon<WorkerSend = any, WorkerReceive = any>
+         this.sectionDirtyLightMeta.delete(key)
+       }
+     }
++    const columnUnloads = (this.columnUnloads.get(`${x},${z}`) ?? 0) + 1
++    this.columnUnloads.set(`${x},${z}`, columnUnloads)
+     for (let i = 0; i < this.workers.length; i++) {
+       this.toWorkerMessagesQueue[i] ??= []
+-      this.toWorkerMessagesQueue[i].push({ type: 'unloadChunk', x, z })
++      this.toWorkerMessagesQueue[i].push({ type: 'unloadChunk', x, z, columnUnloads })
+     }
+     this.dispatchMessages()
+     this.logWorkerWork(`-> unloadChunk ${JSON.stringify({ x, z })}`)
+diff --git a/src/wasm-mesher/worker/mesherWasm.ts b/src/wasm-mesher/worker/mesherWasm.ts
+index d3efda6..0442a37 100644
+--- a/src/wasm-mesher/worker/mesherWasm.ts
++++ b/src/wasm-mesher/worker/mesherWasm.ts
+@@ -258,6 +258,13 @@ function drainQueue(from: number, to: number) {
+   queuedMessages = queuedMessages.slice(to)
+ }
+ 
++// How often the page removed each column. The page drops the results with an old number.
++const columnUnloads = new Map<string, number>()
++const columnUnloadsOf = (sectionKey: string) => {
++  const [x, , z] = sectionKey.split(',')
++  return columnUnloads.get(`${x},${z}`) ?? 0
++}
++
+ // Single emit point for `sectionFinished`. Consumes one pending request from
+ // `requestTracker` and posts via the existing batched `postMessage` queue.
+ //
+@@ -270,7 +277,7 @@ const emitSectionFinished = (payload: { type: 'sectionFinished'; key: string } &
+   if (!consumed) {
+     console.warn(`[WASM Mesher] sectionFinished for non-requested key ${payload.key} (column-mode contract violation)`)
+   }
+-  postMessage(payload)
++  postMessage({ ...payload, columnUnloads: columnUnloadsOf(payload.key) })
+ }
+ 
+ let hadDirty = false
+@@ -1094,6 +1101,7 @@ const handleMessage = async (data: any) => {
+       break
+     }
+     case 'unloadChunk': {
++      columnUnloads.set(`${data.x},${data.z}`, data.columnUnloads ?? 0)
+       invalidateConversion(data.x, data.z)
+       const unloadKey = rawCacheKey(data.x, data.z)
+       rawMapChunkCache.delete(unloadKey)
+@@ -2018,11 +2026,11 @@ async function processColumnTickInner() {
+           geometry.banners = banners
+         }
+         const versionMeta = takeGeometryVersionMeta(key, sx, sz, usedLightColumns)
+-        postMessage({ type: 'geometry', key, geometry, workerIndex, ...versionMeta }, transferable)
++        postMessage({ type: 'geometry', key, geometry, workerIndex, columnUnloads: columnUnloadsOf(key), ...versionMeta }, transferable)
+       } else if (hadError) {
+         const errorGeometry = makeEmptyColumnGeometry(sx, sy, sz, sectionHeight, true)
+         const versionMeta = takeGeometryVersionMeta(key, sx, sz, usedLightColumns)
+-        postMessage({ type: 'geometry', key, geometry: errorGeometry, workerIndex, ...versionMeta })
++        postMessage({ type: 'geometry', key, geometry: errorGeometry, workerIndex, columnUnloads: columnUnloadsOf(key), ...versionMeta })
+       }
+       // No targetChunk and no error: skip geometry message (mirrors
+       // legacy behavior for sections whose chunk has been unloaded

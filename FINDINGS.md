@@ -762,6 +762,58 @@ seconds. The report has the event `reload` with the text of the screen.
 Not tested: the new distance rule on a phone, and the setup for a
 computer at home with Tailscale.
 
+## Sixteenth test: the faces of heavy dimensions
+
+The headless browser (software graphics, 4 cores, 2 workers) counted the
+faces that are not full cubes, at a render distance of 3:
+
+| Dimension | Faces | Most of them |
+| --- | --- | --- |
+| "sos" | 3 529 000 | oak slabs 32%, potted poppies 22%, potted mushrooms 18%, pink glass panes 7% |
+| "library" | 1 368 000 | book boxes 57%, oak slabs 21%, ladders 14% |
+
+Each face used 232 bytes on the graphics chip and approximately 250 bytes
+in the memory, thus "sos" needed approximately 1.4 GB (with a distance of
+2, half of it). The buffer became larger in small steps, and each step
+copied and uploaded all the faces again. This explains the crash and the
+slow movement on the phone.
+
+The changes are in `client/README.md`, "A heavy dimension". The results:
+
+| What | Before | After |
+| --- | --- | --- |
+| Work of the workers for "sos", the same columns | 25.1 s | 5.8 s |
+| Work of the workers for "library" | 47.6 s | 10.2 s |
+| Work of the workers for the overworld | 6.4 s | 2.1 s |
+| `/warp sos` until it is ready | 17 to 31 s (the distance went down to 2) | 10 to 13 s (distance 3) |
+| `/warp library` until it is ready | 13 to 26 s | 8 to 10 s |
+| Memory of the page and the graphics process in "sos" | 2690 MB (distance 2) | 1450 MB (distance 3) |
+| The same in "library" | 2330 MB | 1210 MB |
+| Frames each second in "library", three views | 14.8, 9.6, 14.0 | 16.8, 10.8, 15.2 |
+
+The blocks look the same:
+
+- The workers of the old and the new code made the same values: 0
+  differences in approximately 60 million numbers, in five dimensions.
+- Pictures of the old and the new client at the same places in "library",
+  "sos", "skygrid", and the overworld differ only where something moves
+  (clouds, magma, plants in the wind, messages). In "library", no other
+  pixel is different.
+
+One form did not help: one instance for each face was slower than before
+in "library" (8 frames each second), because each instance has only 4
+corners. One list of indices for all the faces is faster.
+
+**Ghost blocks.** If the player left "sos" while it was still loading, 12
+to 24 sections of "sos" stayed in the overworld. The worker finished the
+old sections when the page already had the new column at the same place.
+If the new section was only air, nothing replaced the old one. Now the page
+counts how often it removed each column, the worker sends this number
+with each result, and the page drops the old results. After the change:
+0 old sections in 3 tests.
+
+Not tested: the frame rate on a phone or a tablet.
+
 ## Tools for a test without the server
 
 - `probe/record.js` records the packets of the official server.

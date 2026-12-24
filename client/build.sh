@@ -8,7 +8,9 @@
 #    from a local copy that git makes.
 # 3. Build the workers of the renderer with the patches of
 #    client/renderer-patches, and put them in place of the prebuilt
-#    workers in the dependencies of the client.
+#    workers in the dependencies of the client. Put the changed source files
+#    of the renderer there too: the client compiles the part of the renderer
+#    that runs in the page from its source.
 # 4. Add the version 1.15.9 (protocol 709) to minecraft-data, with the tables
 #    of the official server (client/make-mcdata.js).
 # 5. Apply the patches of client/patches.
@@ -40,6 +42,8 @@ checkout () {
   [ -d "$dir/.git" ] || git clone -q --depth 1 --branch "$tag" "$url" "$dir"
   [ "$(git -C "$dir" rev-parse HEAD)" = "$commit" ] || { echo "The tag $tag of $url is not the commit $commit." >&2; exit 1; }
   git -C "$dir" checkout -q -- .
+  # The new files of the patches of an earlier build.
+  git -C "$dir" clean -fdq -- src
 }
 
 # Install the dependencies of the project in the current directory. The
@@ -111,6 +115,11 @@ for worker in mesherWasm.js mesher.js lightOwnerWorker.js; do
   rm -f "$RENDERER/dist/$worker"
   cp "$WORK/renderer/dist/$worker" "$RENDERER/dist/$worker"
 done
+git -C "$WORK/renderer" ls-files --modified --others --exclude-standard -- src | while read -r file; do
+  rm -f "$RENDERER/${file:?}"
+  mkdir -p "$(dirname "$RENDERER/$file")"
+  cp "$WORK/renderer/$file" "$RENDERER/$file"
+done
 
 MCDATA=$(node -p "require('path').dirname(require.resolve('minecraft-data/package.json'))")
 node "$HERE/make-mcdata.js" "$REPORTS" "$MCDATA" 1.15.9
@@ -127,4 +136,4 @@ pnpm esbuild server.js --bundle --platform=node --outfile=bundled-server.js --de
 rm -rf "$OUT/dist" "$OUT/server.js"
 cp -r dist "$OUT/dist"
 cp bundled-server.js "$OUT/server.js"
-echo "client: built to $OUT (protocol 709 as version 1.15.9, with the patched renderer workers)"
+echo "client: built to $OUT (protocol 709 as version 1.15.9, with the patched renderer)"
