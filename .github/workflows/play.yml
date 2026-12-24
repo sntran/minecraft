@@ -11,10 +11,12 @@
 # A push that changes the file deploy/play on a branch with the prefix
 # feat/ or spike/ also starts a session. Its line "hours=N" sets the length.
 #
-# Stop early: cancel the run. The game server then saves the world.
+# Stop early: cancel the run. The game server then saves the world. The
+# session also stops after 30 minutes without a player.
 #
 # The world stays between sessions in the cache of GitHub Actions. GitHub
-# removes a cache that is not used for 7 days.
+# removes a cache that is not used for 7 days, thus the workflow keep.yml
+# reads it each 3 days.
 name: play
 
 on:

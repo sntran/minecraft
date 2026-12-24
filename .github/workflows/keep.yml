@@ -1,0 +1,54 @@
+# Keep the world of the play sessions (play.yml), and the built client.
+#
+# GitHub removes a cache that is not used for 7 days. This job reads the
+# caches each 3 days, thus they stay also when nobody plays.
+#
+# GitHub stops the schedule of a public repository after 60 days without
+# activity. Then start it again: Actions, keep, "Enable workflow".
+name: keep
+
+on:
+  schedule:
+    - cron: '47 13 */3 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  keep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      # The paths and the keys must be the same as in play.yml.
+      - name: Read the world of the last session
+        id: world
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            run/server/world
+            run/dims
+          key: world-${{ github.run_id }}
+          restore-keys: world-
+
+      - name: Read the browser client
+        id: client
+        uses: actions/cache/restore@v4
+        with:
+          path: run/parts/client
+          key: client-${{ hashFiles('client/**', 'deploy/Dockerfile') }}
+
+      - name: Read the game proxy
+        id: proxy
+        uses: actions/cache/restore@v4
+        with:
+          path: run/parts/proxy
+          key: proxy-${{ hashFiles('proxy/infinite_proxy.ex', 'deploy/Dockerfile') }}
+
+      - name: Report
+        run: |
+          echo "World: ${{ steps.world.outputs.cache-matched-key || 'no saved world' }}"
+          echo "Client in the cache: ${{ steps.client.outputs.cache-hit == 'true' }}"
+          echo "Proxy in the cache: ${{ steps.proxy.outputs.cache-hit == 'true' }}"

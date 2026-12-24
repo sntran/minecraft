@@ -14,8 +14,8 @@
 #   bash deploy/play-session.sh end     stops the chain. The game server
 #                                       saves the world.
 #
-# The session stops after MINUTES minutes, or when the file run/stop
-# exists. The workflow keeps the world between sessions.
+# The session stops after MINUTES minutes, after IDLE_MINUTES minutes
+# without a player, or when the file run/stop exists. The workflow keeps the world between sessions.
 #
 # The password of the site is the field "password" of "Run workflow", else
 # the secret GATE_PASSWORD. The field goes from the event file to a mask of
@@ -33,6 +33,7 @@ PUB=$RUN/pub
 PARTS=$RUN/parts
 LOGS=$RUN/logs
 MINUTES=${MINUTES:-50}
+IDLE_MINUTES=${IDLE_MINUTES:-30}
 mkdir -p "$PUB" "$PARTS" "$LOGS"
 cd "$ROOT"
 
@@ -194,6 +195,12 @@ parts() {
   status "The client and the proxy: ready"
 }
 
+# The game proxy has one connection to the game server (port 25565, 63DD in
+# this table of the kernel) for each player.
+has_player() {
+  awk '$3 ~ /:63DD$/ && $4 == "01" { found = 1 } END { exit !found }' /proc/net/tcp
+}
+
 run() {
   local start n=0
   start=$(date +%s)
@@ -209,10 +216,18 @@ run() {
   fi
   publish "Report the game"
 
+  local last_player
+  last_player=$(date +%s)
   # Each 30 seconds: the page report of the phone and the log lines of the player.
   while [ "$(date +%s)" -lt "$END" ] && [ ! -e "$RUN/stop" ]; do
     sleep 5
     n=$((n + 1))
+    if has_player; then
+      last_player=$(date +%s)
+    elif [ $(( $(date +%s) - last_player )) -ge $((IDLE_MINUTES * 60)) ]; then
+      status "No player for $IDLE_MINUTES minutes. The session stops."
+      break
+    fi
     if [ $((n % 6)) -eq 0 ] && [ -f "$LOGS/page.log" ] && [ "$LOGS/page.log" -nt "$PUB/page-log.txt" ]; then
       tail -n 400 "$LOGS/page.log" > "$PUB/page-log.txt"
       grep -a -v -E 'moved too quickly|Preparing spawn' "$LOGS/server.log" | tail -n 30 | cut -c1-200 > "$PUB/server-log.txt"

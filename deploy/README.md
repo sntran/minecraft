@@ -95,7 +95,8 @@ for the server. A license of Minecraft: Java Edition is necessary.
 
 The workflow `play.yml` runs the game on a GitHub runner for some hours,
 behind a quick tunnel of Cloudflare. It is for tests: a GitHub runner is
-not a server for regular play.
+not a server for regular play. The terms of GitHub permit a runner only
+for the production and the tests of the project in the repository.
 
 1. In the Actions tab, select "play", then "Run workflow". Type the
    number of hours (1 to 5) and, if you want, a password.
@@ -106,9 +107,9 @@ not a server for regular play.
 3. The page shows "The game starts" and loads again by itself until the
    game is ready. This takes 40 to 50 seconds from "Run
    workflow". After a change in `client/`, `proxy/`, or the Dockerfile,
-   and after 7 days without a session, it takes approximately 2 minutes.
+   it takes approximately 2 minutes.
 4. To stop early, cancel the run. A new session also stops the session
-   that runs.
+   that runs. A session also stops after 30 minutes without a player.
 
 The link has no long address: the site changes `/` to the address that
 joins the game. `/?name=anna` joins with the name anna; the usual name is
@@ -127,8 +128,11 @@ a session with the same length again.
 
 The game server saves the world at the end, also when the run is
 cancelled. The next session loads it from the cache of GitHub Actions.
-GitHub removes a cache that is not used for 7 days; then the next session
-makes a new world. The address changes at each session.
+GitHub removes a cache that is not used for 7 days. The workflow
+`keep.yml` reads the saved world and the built client each 3 days, thus
+they stay. GitHub stops this schedule after 60 days without activity in
+the repository. Then select Actions, "keep", "Enable workflow". The address
+changes at each session.
 
 The session does not use the image. The game server starts first, and at
 the same time the workflow gets the browser client and the game proxy
@@ -147,6 +151,25 @@ on the home screen of the tablet. It asks GitHub for the session that
 runs, waits until the game is ready, and joins with one tap. The tablet
 keeps the name and the password of the player. The page sends the
 password only to the session (a `trycloudflare.com` address).
+
+The page can also start and stop a session. For this, the tablet needs a
+token of GitHub, one time:
+
+1. On the start page, open "For a parent", then "Make the token". GitHub
+   shows its form with the name and the permission "Actions: Read and
+   write".
+2. At "Repository access", select "Only select repositories", and then
+   only this repository. Make the token and copy it.
+3. Put it in the field on the start page. Set the length of a session and,
+   if you want, the password.
+
+Then "Start the game" starts a session, waits 40 to 50 seconds, and joins.
+The token stays in the storage of the browser on the tablet, and goes only
+to `api.github.com`. A person with the token can start and stop the runs of
+this repository, and delete runs and saved worlds. The token is valid for
+one year. All pages of `<owner>.github.io` use the same storage, thus do
+not put pages of other persons there. To remove the token: "Remove the
+token from this device", and delete it in the settings of GitHub.
 
 To turn it on, one time: in the repository on GitHub, Settings, Pages,
 "Deploy from a branch", branch `main`, directory `/docs`. The address is

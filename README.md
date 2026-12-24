@@ -22,19 +22,21 @@ server.
   `deploy/README.md`, "A computer at home".
 - **A play session on a GitHub runner** (for tests): Actions, "play",
   "Run workflow". The game is ready after 40 to 50 seconds. The
-  link is on the page Deployments ("play"), and the start page
-  `docs/index.html` finds it. See `deploy/README.md`.
+  link is on the page Deployments ("play"). The start page
+  `docs/index.html` finds the session and joins it. With a token of
+  GitHub on the tablet, it also starts and stops a session with one tap.
+  See `deploy/README.md`.
 - **Fly.io**: `fly.toml` and `deploy/README.md`.
 
 ## The parts
 
 | Directory | What it has |
 | --- | --- |
-| `client/` | The build of the browser client for protocol 709, with patches for the blocks and the biome colors of the snapshot |
+| `client/` | The build of the browser client for protocol 709, with patches for the blocks and the biome colors of the snapshot, and for heavy dimensions |
 | `layer/` | The page script (sky, fog, biome colors, reports), the web hook, the password gate, the resource pack, and the tool that reads the values of each dimension |
 | `proxy/` | The game proxy and its tests |
 | `deploy/` | The image, the start program, the play session, and the setup for a computer at home |
-| `docs/` | The start page, which finds the play session that runs |
+| `docs/` | The start page, which finds, starts, and stops a play session |
 | `probe/` | The start scripts of the chain, and tools to record and replay the packets of the server |
 
 `FINDINGS.md` has the results of the tests.

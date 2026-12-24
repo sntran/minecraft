@@ -9,9 +9,11 @@
 body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#1d1f21;color:#eee;font:20px system-ui,sans-serif}
 main{width:min(90vw,380px);text-align:center}
 h1{font-size:30px}
-input,button{box-sizing:border-box;width:100%;font:inherit;padding:14px;margin-top:12px;border-radius:8px;border:0}
+input,button,select{box-sizing:border-box;width:100%;font:inherit;padding:14px;margin-top:12px;border-radius:8px;border:0}
 button{background:#4caf50;color:#fff;font-size:28px}
-#again{background:#444;font-size:18px}
+#again,.small{background:#444;font-size:18px}
+details{margin-top:28px;text-align:left;font-size:16px;color:#aaa}
+summary{cursor:pointer;text-align:center}
 label{display:block;margin-top:16px;text-align:left;font-size:16px;color:#aaa}
 a{color:#8ab4f8;font-size:16px}
 [hidden]{display:none}
@@ -28,70 +30,147 @@ a{color:#8ab4f8;font-size:16px}
 <label id="passwordLabel">Password <input type="password" name="password" autocomplete="current-password"></label>
 </form>
 <div id="off" hidden>
+<button id="start" type="button">Start the game</button>
 <button id="again" type="button">Look again</button>
-<p><a href="https://github.com/sntran/minecraft/actions/workflows/play.yml">Start a session (for a parent)</a></p>
 </div>
+<details>
+<summary>For a parent</summary>
+<div id="withToken" hidden>
+<label>Length of a session in hours <select id="hours"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></label>
+<label>Password of the next session (empty: each person with the link can play) <input id="sessionPassword" autocomplete="off"></label>
+<button id="stop" class="small" type="button">Stop the game and save the world</button>
+<button id="forget" class="small" type="button">Remove the token from this device</button>
+</div>
+<form id="setup">
+<p>To start the game from this page, this device needs a token of GitHub, one time:</p>
+<ol>
+<li><a id="make" target="_blank" rel="noopener">Make the token</a>. At "Repository access", select "Only select repositories" and then only <b id="repository"></b>. Keep the permission "Actions: Read and write".</li>
+<li>Copy the token and put it here:</li>
+</ol>
+<input id="token" type="password" autocomplete="off" pattern="github_pat_\w+" title="The token starts with github_pat_" required>
+<button class="small" type="submit">Keep the token on this device</button>
+<p>With the token, a person can start and stop the runs of this repository, and delete runs and saved worlds. The token opens nothing else. Without the token, start a session on <a id="actions">GitHub</a>.</p>
+</form>
+</details>
 </main>
 <script>
 // This page has an address that does not change. It finds the play session
 // that runs (the deployment "play" of the repository), waits until the game
-// is ready, and opens the game. The tablet keeps the name and the password.
-// Without a sign-in, GitHub answers 60 requests each hour, thus the page
-// asks GitHub only one time each 75 seconds.
-const api = 'https://api.github.com/repos/sntran/minecraft/deployments'
+// is ready, and opens the game. The device keeps the name and the password.
+//
+// With a token of GitHub, the page can also start and stop a session. The
+// token stays in the storage of the browser on this device. It goes only to
+// api.github.com.
+//
+// Without a token, GitHub answers 60 requests each hour, thus the page asks
+// GitHub only one time each 75 seconds.
+const repository = 'sntran/minecraft'
+const api = `https://api.github.com/repos/${repository}`
 const $ = (id) => document.getElementById(id)
 const form = $('play')
 const store = {
   get: (key) => { try { return localStorage.getItem('infinite-' + key) || '' } catch (err) { return '' } },
   set: (key, value) => { try { localStorage.setItem('infinite-' + key, value) } catch (err) {} }
 }
+let token = store.get('token')
 let site = null // The address of the session, or null.
 let failures = 0
 let timer = 0
+let startedAt = 0 // The time when this page started a session, or 0.
+let oldDeployment = 0 // The deployment before this start.
+let stoppedRun = 0 // The run that this page stopped. It ends some seconds later.
 
 $('name').value = store.get('name') || 'kid'
 form.elements.password.value = store.get('password')
+$('hours').value = store.get('hours') || '2'
+$('sessionPassword').value = store.get('password')
+$('repository').textContent = repository
+$('actions').href = `https://github.com/${repository}/actions/workflows/play.yml`
+$('make').href = 'https://github.com/settings/personal-access-tokens/new?' + new URLSearchParams({
+  name: 'Start the game', description: 'Starts the play sessions from the tablet', target_name: repository.split('/')[0], expires_in: '366', actions: 'write'
+})
 
 function show (text, part) {
   $('text').textContent = text
   form.hidden = part !== 'play'
   $('off').hidden = part !== 'off'
+  $('start').hidden = !token
+  $('setup').hidden = !!token
+  $('withToken').hidden = !token
 }
 
-async function json (url) {
-  const response = await fetch(url, { cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(10000) })
-  if (!response.ok) throw new Error('status ' + response.status)
-  return response.json()
+async function ask (url, options = {}) {
+  const response = await fetch(url, { cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(10000), ...options })
+  if (!response.ok) throw Object.assign(new Error('status ' + response.status), { status: response.status })
+  return response
+}
+
+async function github (path, body) {
+  const headers = { accept: 'application/vnd.github+json' }
+  if (token) headers.authorization = 'Bearer ' + token
+  const response = await ask(api + path, body ? { method: 'POST', headers, body: JSON.stringify(body) } : { headers })
+  return body ? null : response.json()
 }
 
 async function findSite () {
-  const [deployment] = await json(api + '?environment=play&per_page=1')
-  if (!deployment) return null
-  const [status] = await json(`${api}/${deployment.id}/statuses?per_page=1`)
+  const [deployment] = await github('/deployments?environment=play&per_page=1')
+  if (!deployment || deployment.id === oldDeployment) return null
+  const [status] = await github(`/deployments/${deployment.id}/statuses?per_page=1`)
   if (!status || status.state !== 'success') return null
   const url = new URL(status.environment_url)
   // The password goes only to a tunnel address.
   return url.protocol === 'https:' && url.hostname.endsWith('.trycloudflare.com') ? url.origin : null
 }
 
+// The session that waits or runs. The page needs it only with a token.
+async function findRun () {
+  const { workflow_runs: runs } = await github('/actions/workflows/play.yml/runs?per_page=5')
+  return runs.find((run) => run.status !== 'completed' && run.id !== stoppedRun)
+}
+
+function play () {
+  store.set('name', $('name').value)
+  store.set('password', form.elements.password.value)
+  form.elements.next.value = '/?name=' + encodeURIComponent($('name').value)
+}
+
+function fail (err) {
+  if (token && (err.status === 401 || err.status === 403 || err.status === 404)) show('GitHub does not accept the token. Make a new one.', 'off')
+  else show('GitHub does not answer. Try again later.', 'off')
+}
+
 async function look () {
   clearTimeout(timer)
-  let wait = 75
+  let wait = token ? 15 : 75
   try {
     if (!site) site = await findSite()
-    if (!site) show('The game does not run.', 'off')
+    if (!site) {
+      const starts = startedAt && Date.now() - startedAt < 240000
+      if (starts || (token && await findRun())) {
+        show('The game starts. Wait a minute ...')
+        wait = 4
+      } else {
+        startedAt = 0
+        show('The game does not run.', 'off')
+      }
+    }
   } catch (err) {
-    show('GitHub does not answer. Try again later.', 'off')
+    fail(err)
   }
   if (site) {
     try {
-      const state = await json(site + '/state')
+      const state = await (await ask(site + '/state')).json()
       failures = 0
-      wait = state.ready ? 20 : 3
+      wait = state.ready ? 20 : 2
       if (state.ready) {
         form.action = site + '/gate'
         $('passwordLabel').hidden = !state.password
         show('The game is ready.', 'play')
+        if (startedAt) {
+          // The player tapped "Start the game" on this page: join.
+          startedAt = 0
+          form.requestSubmit()
+        }
       } else show('The game starts. Wait a minute ...')
     } catch (err) {
       wait = 3
@@ -102,12 +181,63 @@ async function look () {
   if (!document.hidden) timer = setTimeout(look, wait * 1000)
 }
 
-form.addEventListener('submit', () => {
-  store.set('name', $('name').value)
-  store.set('password', form.elements.password.value)
-  form.elements.next.value = '/?name=' + encodeURIComponent($('name').value)
-})
+async function start () {
+  clearTimeout(timer)
+  show('The game starts. Wait a minute ...')
+  try {
+    // A second start stops the session that runs, thus the page looks first.
+    if (!await findRun()) {
+      const [old] = await github('/deployments?environment=play&per_page=1')
+      oldDeployment = old ? old.id : 0
+      await github('/actions/workflows/play.yml/dispatches', { ref: 'main', inputs: { hours: $('hours').value, password: store.get('password') } })
+    }
+    startedAt = Date.now()
+    timer = setTimeout(look, 5000)
+  } catch (err) {
+    fail(err)
+  }
+}
+
+async function stop () {
+  clearTimeout(timer)
+  try {
+    const run = await findRun()
+    if (run) {
+      await github(`/actions/runs/${run.id}/cancel`, {})
+      stoppedRun = run.id
+      const [old] = await github('/deployments?environment=play&per_page=1')
+      oldDeployment = old ? old.id : 0
+    }
+    site = null
+    startedAt = 0
+    show(run ? 'The game stops and saves the world.' : 'The game does not run.', 'off')
+    timer = setTimeout(look, 30000)
+  } catch (err) {
+    fail(err)
+  }
+}
+
+form.addEventListener('submit', play)
+$('start').addEventListener('click', start)
+$('stop').addEventListener('click', stop)
 $('again').addEventListener('click', look)
+$('hours').addEventListener('change', () => store.set('hours', $('hours').value))
+$('sessionPassword').addEventListener('change', () => {
+  store.set('password', $('sessionPassword').value)
+  form.elements.password.value = $('sessionPassword').value
+})
+$('setup').addEventListener('submit', (event) => {
+  event.preventDefault()
+  token = $('token').value.trim()
+  $('token').value = ''
+  store.set('token', token)
+  look()
+})
+$('forget').addEventListener('click', () => {
+  token = ''
+  store.set('token', '')
+  look()
+})
 document.addEventListener('visibilitychange', () => { if (!document.hidden) look() })
 look()
 </script>
