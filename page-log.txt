@@ -1,0 +1,26 @@
+23:50:11 {"page":"gi31","who":"","type":"device","at":1,"memoryGB":16,"cores":4,"screen":"900x520@1","system":"other","browser":"Chrome 158","graphics":"ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)","heapLimitMB":3760}
+23:50:13 {"page":"gi31","who":"","type":"beat","at":3,"heapMB":10,"pauseMs":480,"dimension":null,"columns":null,"sections":null,"waiting":null,"ready":null,"distance":3,"fps":null,"hidden":false,"screen":"Loading game data 14% Connecting to server wss://lock-mid-beam-collective.trycloudflare.com/mc:25565"}
+23:50:15 {"page":"gi31","who":"","type":"connect","at":5}
+23:50:15 {"page":"gi31","who":"","type":"world","at":5,"name":"2021194849"}
+23:50:16 {"page":"gi31","who":"tester1","type":"beat","at":6,"heapMB":10,"pauseMs":630,"dimension":2021194849,"columns":0,"sections":0,"waiting":0,"ready":false,"distance":3,"fps":0,"hidden":false}
+23:50:16 {"page":"gi31","who":"tester1","type":"biomes","at":6,"count":7,"columns":0,"afterMs":759}
+23:50:25 {"page":"gi31","who":"tester1","type":"beat","at":16,"heapMB":10,"pauseMs":1995,"dimension":2021194849,"columns":81,"sections":195,"waiting":400,"ready":false,"distance":3,"fps":12,"hidden":false}
+23:50:27 {"page":"gi31","who":"tester1","type":"speed","at":18,"slow":false,"sectionsPerSecond":22.8,"waiting":383,"secondsLeft":17,"fps":9}
+23:50:29 {"page":"gi31","who":"tester1","type":"world","at":19,"name":"1902968743"}
+23:50:31 {"page":"gi31","who":"tester1","type":"beat","at":21,"heapMB":10,"pauseMs":1815,"dimension":1902968743,"columns":20,"sections":32,"waiting":176,"ready":false,"distance":3,"fps":30,"hidden":false}
+23:50:32 {"page":"gi31","who":"tester1","type":"near","at":22,"seconds":2.8}
+23:50:33 {"page":"gi31","who":"tester1","type":"beat","at":23,"heapMB":10,"pauseMs":172,"dimension":1902968743,"columns":35,"sections":160,"waiting":288,"ready":false,"distance":3,"fps":25,"hidden":false}
+23:50:35 {"page":"gi31","who":"tester1","type":"beat","at":25,"heapMB":10,"pauseMs":67,"dimension":1902968743,"columns":52,"sections":336,"waiting":624,"ready":false,"distance":3,"fps":17,"hidden":false}
+23:50:37 {"page":"gi31","who":"tester1","type":"beat","at":27,"heapMB":10,"pauseMs":152,"dimension":1902968743,"columns":65,"sections":384,"waiting":464,"ready":false,"distance":3,"fps":15,"hidden":false}
+23:50:38 {"page":"gi31","who":"tester1","type":"speed","at":29,"slow":false,"sectionsPerSecond":65.6,"waiting":288,"secondsLeft":4,"fps":20}
+23:50:39 {"page":"gi31","who":"tester1","type":"beat","at":29,"heapMB":10,"pauseMs":59,"dimension":1902968743,"columns":81,"sections":576,"waiting":240,"ready":false,"distance":3,"fps":15,"hidden":false}
+23:50:40 {"page":"gi31","who":"tester1","type":"ready","at":31,"seconds":11.2,"sections":768}
+23:50:41 {"page":"gi31","who":"tester1","type":"beat","at":31,"heapMB":10,"pauseMs":73,"dimension":null,"columns":0,"sections":0,"waiting":0,"ready":false,"distance":3,"fps":9,"hidden":false}
+23:50:41 {"page":"gi31","who":"tester1","type":"world","at":31,"name":"2021194849"}
+23:50:41 {"page":"gi31","who":"tester1","type":"biomes","at":32,"count":7,"columns":4,"afterMs":509}
+23:50:43 {"page":"gi31","who":"tester1","type":"beat","at":33,"heapMB":10,"pauseMs":164,"dimension":2021194849,"columns":81,"sections":63,"waiting":740,"ready":false,"distance":3,"fps":10,"hidden":false}
+23:50:45 {"page":"gi31","who":"tester1","type":"near","at":35,"seconds":4.5}
+23:50:46 {"page":"gi31","who":"tester1","type":"beat","at":36,"heapMB":10,"pauseMs":238,"dimension":2021194849,"columns":81,"sections":242,"waiting":473,"ready":false,"distance":3,"fps":7,"hidden":false}
+23:50:50 {"page":"gi31","who":"tester1","type":"beat","at":40,"heapMB":10,"pauseMs":721,"dimension":2021194849,"columns":81,"sections":570,"waiting":145,"ready":false,"distance":3,"fps":6,"hidden":false}
+23:50:50 {"page":"gi31","who":"tester1","type":"speed","at":40,"slow":false,"sectionsPerSecond":75,"waiting":113,"secondsLeft":2,"fps":8}
+23:50:51 {"page":"gi31","who":"tester1","type":"ready","at":41,"seconds":10.2,"sections":715}

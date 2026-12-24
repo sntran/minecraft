@@ -1,0 +1,8 @@
+23:48:34 Start. The session stops after 60 minutes.
+23:48:34 World: the world of the last session is back.
+23:48:34 Password: on.
+23:48:40 Tunnel: ready. The link is on the page Deployments of the repository.
+23:48:44 The client: not in the cache. The build starts.
+23:49:58 The client and the proxy: ready
+23:50:00 Game: ready
+23:51:27 End.
