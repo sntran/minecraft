@@ -104,7 +104,7 @@ not a server for regular play.
    then "View deployment"), and in the log of the step "Start the game
    and the tunnel".
 3. The page shows "The game starts" and loads again by itself until the
-   game is ready. This takes approximately 40 seconds from "Run
+   game is ready. This takes 40 to 50 seconds from "Run
    workflow". After a change in `client/`, `proxy/`, or the Dockerfile,
    and after 7 days without a session, it takes approximately 2 minutes.
 4. To stop early, cancel the run. A new session also stops the session

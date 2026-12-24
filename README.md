@@ -21,7 +21,7 @@ server.
 - **A computer at home** (for regular play): `deploy/compose.yml`. See
   `deploy/README.md`, "A computer at home".
 - **A play session on a GitHub runner** (for tests): Actions, "play",
-  "Run workflow". The game is ready after approximately 40 seconds. The
+  "Run workflow". The game is ready after 40 to 50 seconds. The
   link is on the page Deployments ("play"), and the start page
   `docs/index.html` finds it. See `deploy/README.md`.
 - **Fly.io**: `fly.toml` and `deploy/README.md`.

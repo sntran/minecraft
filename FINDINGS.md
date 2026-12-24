@@ -717,7 +717,7 @@ measurements of 2026-12-24:
 | --- | --- | --- |
 | Play session: from the first step to "ready", with the cache | 100 s | 22 s |
 | Play session: the same, without the client in the cache | 170 to 270 s | 102 s |
-| From "Run workflow" to "ready" | approximately 110 s | approximately 40 s |
+| From "Run workflow" to "ready" | approximately 110 s | 39 to 50 s |
 | Clicks from the link to the world | 1, and a form | 0 |
 | The page until the player is in the world | not measured | 3 to 5 s |
 | Values of a new dimension (sky, fog, biome colors) | 3.9 to 10 s | 0.2 to 0.6 s |
