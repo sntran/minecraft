@@ -137,9 +137,43 @@
       hidden: document.hidden,
       // Before the client joins: the text on the screen, for example the
       // step of the start that takes long.
-      screen: bot || !document.body ? undefined : document.body.innerText.replace(/\s+/g, ' ').slice(0, 100)
+      screen: bot ? undefined : screenText().slice(0, 100)
     })
     longestPause = 0
+  }
+
+  function screenText () {
+    return document.body ? document.body.innerText.replace(/\s+/g, ' ') : ''
+  }
+
+  // If one request of the start gets no answer, the client waits without an
+  // end and shows no error. This occurred one time in a test through a
+  // tunnel. Thus, if the client must join by itself and nothing changes for
+  // 30 seconds (no new file, no new text), the page loads again. The
+  // browser keeps the files that it has. The limit is 3 times.
+  var STALL_MS = 30000
+  var startState = ''
+  var startChanged = performance.now()
+
+  function watchStart () {
+    if (hooked || !/[?&]autoConnect=1/.test(location.search)) return
+    var files = performance.getEntriesByType('resource').filter(function (entry) { return entry.name.indexOf('/infinite-log') < 0 }).length
+    // The client changes the dots and the clocks of its text all the time,
+    // and it adds a message after 20 seconds without progress.
+    var state = files + screenText().replace(/No progress for \d+ s( Reconnect)?/, '').replace(/[\d.\s]+/g, '')
+    if (state !== startState || document.hidden) {
+      startState = state
+      startChanged = performance.now()
+    }
+    if (performance.now() - startChanged < STALL_MS) return
+    startChanged = performance.now()
+    try {
+      var count = Number(sessionStorage.getItem('infinite-reloads') || 0)
+      if (count >= 3) return
+      sessionStorage.setItem('infinite-reloads', count + 1)
+    } catch (err) { return }
+    report('reload', { screen: screenText().slice(0, 100), files: files })
+    location.reload()
   }
 
   // ViaProxy puts the dimension number in the world name.
@@ -168,6 +202,7 @@
       loweredFrom = null
     }
     report('world', { name: String(name).slice(0, 80) })
+    try { sessionStorage.removeItem('infinite-reloads') } catch (err) {}
     if (number === null) return
     showSign('Loading the dimension ' + number + ' ...')
     fetch('/dims/dim-' + number + '.json')
@@ -500,7 +535,10 @@
 
   function tick () {
     measurePause()
-    if (++beats % 8 === 0) beat()
+    if (++beats % 8 === 0) {
+      beat()
+      watchStart()
+    }
     watchBot()
     var world = window.world
     if (!world || !world.skyboxRenderer || !world.worldRendererConfig) return

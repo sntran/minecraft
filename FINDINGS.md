@@ -752,6 +752,13 @@ plain address (4 runs). With the same network path and a name that the
 browser treats as secure, the time was as with localhost. Thus a server
 at home needs an https address.
 
+In 20 joins through the tunnel, 19 were in the world after 4 to 6 seconds.
+One join stopped before the connection and showed no error; the cause is
+not known. Now the page loads again if its start makes no progress for 30
+seconds, not more than 3 times. In a local test, one request got no
+answer (three different files), and the player was in the world after 37
+seconds. The report has the event `reload` with the text of the screen.
+
 Not tested: the new distance rule on a phone, and the setup for a
 computer at home with Tailscale.
 
