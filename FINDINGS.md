@@ -716,7 +716,7 @@ measurements of 2026-12-24:
 | What | Before | After |
 | --- | --- | --- |
 | Play session: from the first step to "ready", with the cache | 100 s | 22 s |
-| Play session: the same, without the client in the cache | 180 s or more | 102 s |
+| Play session: the same, without the client in the cache | 170 to 270 s | 102 s |
 | From "Run workflow" to "ready" | approximately 110 s | approximately 40 s |
 | Clicks from the link to the world | 1, and a form | 0 |
 | The page until the player is in the world | not measured | 3 to 5 s |
@@ -747,8 +747,8 @@ and with 3 GB and G1. The generator needs the processor. The dimension
 
 A plain http address (not localhost) makes the client slower. In the
 headless browser, the overworld was ready after 10 to 15 seconds with a
-secure address (4 runs), and was not ready after 16 to 20 seconds with a
-plain address (3 runs). With the same network path and a name that the
+secure address (5 runs), and was not ready after 16 to 20 seconds with a
+plain address (4 runs). With the same network path and a name that the
 browser treats as secure, the time was as with localhost. Thus a server
 at home needs an https address.
 
