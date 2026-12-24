@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
-# A play session of the Fly.io image on a GitHub runner, for tests on a
-# phone or a tablet (.github/workflows/play.yml). The workflow runs it two
-# times:
+# A play session on a GitHub runner, for tests on a phone or a tablet
+# (.github/workflows/play.yml). The workflow runs it in four steps:
 #
-#   bash deploy/play-session.sh tunnel   starts a quick tunnel of Cloudflare
-#                                        and a small page "The game starts",
-#                                        and puts the link on debug/play.
-#   bash deploy/play-session.sh run      runs the image (the workflow builds
-#                                        it between the two steps), like
-#                                        Fly.io does, until the end.
+#   bash deploy/play-session.sh start   shows the page "The game starts",
+#                                       starts the chain (probe/local.sh),
+#                                       and starts a quick tunnel of
+#                                       Cloudflare.
+#   bash deploy/play-session.sh parts   builds the browser client and the
+#                                       game proxy, if the cache does not
+#                                       have them. The chain waits for them.
+#   bash deploy/play-session.sh run     waits for the game, and then for
+#                                       the end of the session.
+#   bash deploy/play-session.sh end     stops the chain. The game server
+#                                       saves the world.
 #
 # The session stops after MINUTES minutes, or when the file run/stop
 # exists. The workflow keeps the world between sessions.
@@ -26,9 +30,10 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 RUN=$ROOT/run
 PUB=$RUN/pub
-DATA=$RUN/data
+PARTS=$RUN/parts
+LOGS=$RUN/logs
 MINUTES=${MINUTES:-50}
-mkdir -p "$PUB" "$DATA"
+mkdir -p "$PUB" "$PARTS" "$LOGS"
 cd "$ROOT"
 
 export GIT_AUTHOR_NAME="probe" GIT_AUTHOR_EMAIL="probe@users.noreply.github.com"
@@ -47,24 +52,42 @@ publish() {
   git push -q -f origin "$commit:refs/heads/debug/play" || echo "The push to debug/play failed." >&2
 }
 
-# The page while the image builds and the game starts. The web server of
-# the image replaces it, and then the gate shows its own page until the
-# game is ready.
+# The page until the web server starts. Then the web server shows its own
+# page until the game is ready (layer/gate.js).
 wait_page() {
   node -e '
     const page = "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\">" +
-      "<meta http-equiv=refresh content=5><title>The game starts</title>" +
+      "<meta http-equiv=refresh content=3><title>The game starts</title>" +
       "<body style=\"font:18px sans-serif;background:#222;color:#eee;padding:2em\">The game starts. This page loads again by itself."
     require("http").createServer((req, res) => {
+      if (req.url === "/state") {
+        res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store", "access-control-allow-origin": "*" })
+        return res.end("{\"ready\":false,\"password\":false}")
+      }
       res.writeHead(503, { "content-type": "text/html", "cache-control": "no-store" })
       res.end(page)
     }).listen(8080, "127.0.0.1")
   ' > "$RUN/wait-page.log" 2>&1 &
-  echo $! > "$RUN/wait-page.pid"
+  export WAIT_PAGE_PID=$!
+}
+
+# The chain, with the settings for a runner with 4 cores and 16 GB. It
+# waits for the file run/parts/ready before it uses the client and the proxy.
+start_chain() {
+  if [ -n "${JAVA_HOME_17_X64:-}" ]; then
+    export JAVA_HOME=$JAVA_HOME_17_X64 PATH=$JAVA_HOME_17_X64/bin:$PATH
+  fi
+  rm -f "$PARTS/ready" "$RUN/ready" "$RUN/chain.failed"
+  (
+    export GATE_PASSWORD VIAPROXY=0 VIEW_DISTANCE=4 MAX_PLAYERS=4 MOTD="Infinite dimensions"
+    export SERVER_JAVA_OPTS="-Xms2G -Xmx4G" CLIENT_READY_FILE=$PARTS/ready
+    export CLIENT_DIR=$PARTS/client GAME_PROXY_BIN=$PARTS/proxy/infinite-proxy.com
+    nohup bash "$ROOT/probe/local.sh" || touch "$RUN/chain.failed"
+  ) > "$LOGS/chain.log" 2>&1 &
 }
 
 # A GitHub deployment "play" with the link of the session. "deployment
-# start LINK" makes it; "deployment end" marks it as inactive. It needs
+# start LINK" makes it; "deployment end" deletes it. It needs
 # GH_TOKEN with the permission "deployments: write".
 deployment() {
   [ -n "${GH_TOKEN:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] || return 0
@@ -87,14 +110,15 @@ deployment() {
     id=$(cat "$RUN/deployment-id" 2>/dev/null) || return 0
     gh api -X POST "repos/$GITHUB_REPOSITORY/deployments/$id/statuses" -f state=inactive \
       -f description="The session ended" > /dev/null 2>&1
+    gh api -X DELETE "repos/$GITHUB_REPOSITORY/deployments/$id" > /dev/null 2>&1
     rm -f "$RUN/deployment-id"
   fi
 }
 
-tunnel() {
+start() {
   : > "$PUB/status.txt"
   status "Start. The session stops after $MINUTES minutes."
-  if [ -d "$DATA/run/server/world" ]; then
+  if [ -d "$RUN/server/world" ]; then
     status "World: the world of the last session is back."
   else
     status "World: a new world."
@@ -113,10 +137,9 @@ tunnel() {
   else
     status "Password: off. Each person with the link can open the game."
   fi
-  # The run step reads the password from this file.
-  (umask 077; printf '%s' "${GATE_PASSWORD:-}" > "$RUN/gate-password")
 
   wait_page
+  start_chain
 
   # cloudflared 2026.10.7, with the SHA-256 of the file.
   CF=$RUN/cloudflared
@@ -143,9 +166,8 @@ tunnel() {
     tail -n 3 "$RUN/tunnel.log" | cut -c1-200 >> "$PUB/status.txt"
   done
   [ -n "$host" ] || { status "Tunnel: did not start"; publish "End the session"; exit 1; }
-  echo "$host" > "$RUN/host"
-  game=$(node -p 'encodeURIComponent(process.argv[1])' "wss://$host/mc")
-  link="https://$host/?ip=$game&version=1.15.9&username=kid&setting=serverResourcePacks:%22always%22"
+  # The web server changes the short address to the address of the game.
+  link="https://$host/"
   # The link must show while the session runs. A summary of a step shows
   # only after the end of the job, thus the link goes to a deployment
   # "play" (the page Deployments of the repository) and to this log.
@@ -155,63 +177,63 @@ tunnel() {
   publish "Report the tunnel"
 }
 
+# Build a part, if the cache of the workflow did not have it.
+parts() {
+  local name
+  for name in client proxy; do
+    [ -n "$(ls -A "$PARTS/$name" 2>/dev/null)" ] && continue
+    status "The $name: not in the cache. The build starts."
+    docker build -q -f deploy/Dockerfile --target "$name-files" --output "$PARTS/$name" . > /dev/null || {
+      status "The $name: the build failed"
+      publish "End the session"
+      exit 1
+    }
+  done
+  chmod +x "$PARTS/proxy/infinite-proxy.com"
+  touch "$PARTS/ready"
+  status "The client and the proxy: ready"
+}
+
 run() {
-  local start host
+  local start n=0
   start=$(date +%s)
   END=$(( start + MINUTES * 60 ))
-  host=$(cat "$RUN/host")
-  GATE_PASSWORD=$(cat "$RUN/gate-password")
-
-  if ! docker image inspect infinite > /dev/null 2>&1; then
-    status "Image: the build failed"
-    publish "End the session"
-    exit 1
-  fi
-  status "Image: ready"
-
-  kill "$(cat "$RUN/wait-page.pid")" 2>/dev/null
-  sleep 1
-  # The password goes to the container in a file, not on the command line.
-  (umask 077; printf 'GATE_PASSWORD=%s\nOPEN_SITE=1\n' "$GATE_PASSWORD" > "$RUN/container.env")
-  docker run -d --name infinite --memory 2g --memory-swap 2560m -p 127.0.0.1:8080:8080 -v "$DATA:/data" \
-    --env-file "$RUN/container.env" -e PUBLIC_URL="https://$host" infinite > /dev/null
-  rm -f "$RUN/container.env"
-  for i in $(seq 1 240); do
-    [ -f "$DATA/run/ready" ] && break
-    sleep 1
-  done
-  if [ -f "$DATA/run/ready" ]; then
-    status "Game: ready after $(( $(date +%s) - start )) s"
+  until [ -f "$RUN/ready" ] || [ -f "$RUN/chain.failed" ] || [ $(( $(date +%s) - start )) -gt 300 ]; do sleep 0.5; done
+  if [ -f "$RUN/ready" ]; then
+    status "Game: ready"
   else
     status "Game: not ready"
-    docker logs infinite 2>&1 | grep -v -E 'https?://' | tail -n 20 | cut -c1-300 >> "$PUB/status.txt"
+    tail -n 5 "$LOGS/chain.log" "$LOGS/server.log" | cut -c1-300 >> "$PUB/status.txt"
+    publish "End the session"
+    exit 1
   fi
   publish "Report the game"
 
   # Each 30 seconds: the page report of the phone and the log lines of the player.
-  n=0
   while [ "$(date +%s)" -lt "$END" ] && [ ! -e "$RUN/stop" ]; do
     sleep 5
     n=$((n + 1))
-    if [ $((n % 6)) -eq 0 ] && [ -f "$DATA/run/logs/page.log" ] && [ "$DATA/run/logs/page.log" -nt "$PUB/page-log.txt" ]; then
-      tail -n 400 "$DATA/run/logs/page.log" > "$PUB/page-log.txt"
-      grep -a -v -E 'moved too quickly|Preparing spawn' "$DATA/run/logs/server.log" | tail -n 30 | cut -c1-200 > "$PUB/server-log.txt"
-      tail -n 30 "$DATA/run/logs/proxy.log" 2>/dev/null | cut -c1-200 > "$PUB/proxy-log.txt"
-      docker stats --no-stream --format '{{.MemUsage}}' infinite > "$PUB/memory.txt" 2>/dev/null
+    if [ $((n % 6)) -eq 0 ] && [ -f "$LOGS/page.log" ] && [ "$LOGS/page.log" -nt "$PUB/page-log.txt" ]; then
+      tail -n 400 "$LOGS/page.log" > "$PUB/page-log.txt"
+      grep -a -v -E 'moved too quickly|Preparing spawn' "$LOGS/server.log" | tail -n 30 | cut -c1-200 > "$PUB/server-log.txt"
+      tail -n 30 "$LOGS/proxy.log" 2>/dev/null | cut -c1-200 > "$PUB/proxy-log.txt"
+      free -m > "$PUB/memory.txt"
       publish "Report the page log"
     fi
   done
+}
 
-  docker stop -t 90 infinite > /dev/null
+end() {
+  # The start can still run, if the session was cancelled early.
+  pkill -f 'probe/(local|start-server)\.sh' 2>/dev/null
+  bash "$ROOT/probe/local.sh" stop
   deployment end
   status "End."
   publish "End the session"
 }
 
 case "${1:-}" in
-  tunnel) tunnel ;;
-  run) run ;;
-  end) deployment end ;;
-  *) echo "Usage: bash deploy/play-session.sh tunnel|run|end" >&2; exit 2 ;;
+  start|parts|run|end) "$1" ;;
+  *) echo "Usage: bash deploy/play-session.sh start|parts|run|end" >&2; exit 2 ;;
 esac
 exit 0

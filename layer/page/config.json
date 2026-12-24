@@ -1,4 +1,5 @@
 {
+  "allowAutoConnect": true,
   "defaultProxies": [],
   "promoteServers": [],
   "mapsProvider": "",

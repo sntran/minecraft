@@ -4,6 +4,7 @@ import java.io.BufferedReader;
 import java.awt.image.BufferedImage;
 import java.io.FileReader;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import javax.imageio.ImageIO;
 import java.io.PrintStream;
 import java.lang.reflect.Array;
@@ -15,12 +16,15 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Print the values of a dimension of 20w14infinite as JSON.
@@ -34,6 +38,9 @@ import java.util.Map;
  * A DIMENSION is a text as in the command /warp, or the number of the
  * dimension in the network protocol. The client gets this number.
  * The text "special" is for all the dimensions that have their own class.
+ * The text "-" reads the dimensions from the standard input, one in each
+ * line, until its end. Thus one program makes the files for many
+ * dimensions, and only the first one needs the time to start.
  * The result for each dimension is the file DIRECTORY/dim-NUMBER.json.
  */
 public class DimDump {
@@ -63,22 +70,40 @@ public class DimDump {
         }
         int failures = 0;
         for (final String name : names) {
-            try {
-                final Map<String, Object> result = dimension(name);
-                final StringBuilder out = new StringBuilder();
-                json(out, result);
-                final Path file = Paths.get(args[1], "dim-" + result.get("number") + ".json");
-                Files.write(file, out.append('\n').toString().getBytes(StandardCharsets.UTF_8));
-                report.println(name + " -> " + file);
-            } catch (final Exception e) {
-                // For example, the End can not be made without a level.
-                final Throwable cause = e.getCause() == null ? e : e.getCause();
-                report.println(name + " -> error: " + cause);
+            if (name.equals("-")) {
+                report.println("ready");
+                report.flush();
+                final BufferedReader input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+                String line;
+                while ((line = input.readLine()) != null) if (!line.isEmpty()) write(line, args[1], report);
+            } else if (!write(name, args[1], report)) {
                 failures++;
             }
         }
         report.flush();
         System.exit(failures == 0 ? 0 : 1);
+    }
+
+    // Make the file of one dimension. A reader never sees a part of a file.
+    static boolean write(final String name, final String directory, final PrintStream report) {
+        try {
+            final Map<String, Object> result = dimension(name);
+            final StringBuilder out = new StringBuilder();
+            json(out, result);
+            final Path file = Paths.get(directory, "dim-" + result.get("number") + ".json");
+            final Path part = Paths.get(directory, "dim-" + result.get("number") + ".part");
+            Files.write(part, out.append('\n').toString().getBytes(StandardCharsets.UTF_8));
+            Files.move(part, file, StandardCopyOption.REPLACE_EXISTING);
+            report.println(name + " -> " + file);
+            return true;
+        } catch (final Exception e) {
+            // For example, the End can not be made without a level.
+            final Throwable cause = e.getCause() == null ? e : e.getCause();
+            report.println(name + " -> error: " + cause);
+            return false;
+        } finally {
+            report.flush();
+        }
     }
 
     // The game reads the colors of grass and leaves from two images. Without
@@ -96,8 +121,14 @@ public class DimDump {
         }
     }
 
+    // The numbers of the generated biomes that each dimension added.
+    static final Map<Integer, Set<Object>> ADDED = new HashMap<>();
+
     static Map<String, Object> dimension(final String text) throws Exception {
         final Map<String, Object> result = new LinkedHashMap<>();
+        final Object registry = field(type("net.minecraft.core.Registry"), "BIOME").get(null);
+        final Set<Object> before = new HashSet<>();
+        for (final Object biome : (Iterable<?>) registry) before.add(attempt(registry, registry.getClass(), "getId", biome));
         final Class<?> typeClass = type(PKG + "dimension.DimensionType");
         final Class<?> dimClass = type(PKG + "dimension.Dimension");
         int number;
@@ -169,12 +200,19 @@ public class DimDump {
 
         // A new dimension adds its biomes to the table of biomes. A chunk has the number of a biome.
         final Class<?> biomeClass = type(PKG + "biome.Biome");
-        final Object registry = field(type("net.minecraft.core.Registry"), "BIOME").get(null);
+        // The table can also have the biomes of a dimension before this one.
+        final Set<Object> added = ADDED.computeIfAbsent(number, key -> new HashSet<>());
         final List<Object> biomes = new ArrayList<>();
         for (final Object biome : (Iterable<?>) registry) {
             final Map<String, Object> b = new LinkedHashMap<>();
-            b.put("id", attempt(registry, registry.getClass(), "getId", biome));
-            b.put("name", String.valueOf(attempt(registry, registry.getClass(), "getKey", biome)));
+            final Object id = attempt(registry, registry.getClass(), "getId", biome);
+            final String key = String.valueOf(attempt(registry, registry.getClass(), "getKey", biome));
+            if (key.startsWith("_generated:")) {
+                if (!before.contains(id)) added.add(id);
+                if (!added.contains(id)) continue;
+            }
+            b.put("id", id);
+            b.put("name", key);
             for (final String name : new String[] {"getTemperature", "getDownfall", "getSkyColor", "getFogColor",
                     "getFoliageColor", "getWaterColor", "getWaterFogColor", "getPrecipitation"}) {
                 b.put(name, attempt(biome, biomeClass, name));

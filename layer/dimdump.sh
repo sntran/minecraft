@@ -14,6 +14,9 @@
 # A dimension is a text as in the command /warp, or the number of the
 # dimension in the network protocol. The text "special" is for all the
 # dimensions that have their own class in the game.
+# The text "-" reads the dimensions from the standard input, one in each
+# line. Then one program makes the files for many dimensions
+# (layer/web-hook.js uses this).
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -25,14 +28,17 @@ OUT=$(cd "$OUT" && pwd)
 [ -f "$RUN/server/server.jar" ] || { echo "The file $RUN/server/server.jar does not exist." >&2; exit 1; }
 
 cd "$RUN/game"
-if [ ! -f client.jar ] || [ ! -f client.txt ]; then
-  META=https://piston-meta.mojang.com/v1/packages/c72805a04a8e08cd5d773230293dc88ccf2e5f4e/20w14infinite.json
-  curl -fsSL "$META" -o version.json
-  curl -fsSL "$(node -p "require('./version.json').downloads.client.url")" -o client.jar
-  echo "$(node -p "require('./version.json').downloads.client.sha1")  client.jar" | sha1sum -c -
-  curl -fsSL "$(node -p "require('./version.json').downloads.client_mappings.url")" -o client.txt
-  echo "$(node -p "require('./version.json').downloads.client_mappings.sha1")  client.txt" | sha1sum -c -
-fi
+META=https://piston-meta.mojang.com/v1/packages/c72805a04a8e08cd5d773230293dc88ccf2e5f4e/20w14infinite.json
+# Get one file of the game, if it does not exist: get <name> <key in version.json>
+get() {
+  [ ! -f "$1" ] || return 0
+  [ -s version.json ] || curl -fsSL "$META" -o version.json
+  curl -fsSL "$(node -p "require('./version.json').downloads.$2.url")" -o "$1.part"
+  echo "$(node -p "require('./version.json').downloads.$2.sha1")  $1.part" | sha1sum -c -
+  mv "$1.part" "$1"
+}
+get client.jar client
+get client.txt client_mappings
 
 # The client file does not contain its libraries. The server file does.
 # The classes of the game in the server file must not be on the class path.
@@ -42,5 +48,5 @@ fi
 if [ ! "$RUN/dimdump/classes/infinite/DimDump.class" -nt "$ROOT/layer/dimdump/DimDump.java" ]; then
   javac --release 8 -Xlint:-options -d "$RUN/dimdump/classes" "$ROOT/layer/dimdump/DimDump.java"
 fi
-java -Djava.awt.headless=true ${DIMDUMP_JAVA_OPTS:-} -cp "$RUN/game/client.jar:$RUN/dimdump/libs:$RUN/dimdump/classes" infinite.DimDump \
+exec java -Djava.awt.headless=true ${DIMDUMP_JAVA_OPTS:-} -cp "$RUN/game/client.jar:$RUN/dimdump/libs:$RUN/dimdump/classes" infinite.DimDump \
   "$RUN/game/client.txt" "$OUT" "$@" 2> "$RUN/dimdump/errors.log"

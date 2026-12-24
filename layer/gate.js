@@ -6,12 +6,15 @@
 //   sets a cookie for one year.
 // - A page request with no valid cookie goes to /gate. Other requests and
 //   WebSocket connections with no valid cookie get the status 401.
+// - GET /state says if the game is ready and if a password is necessary. It
+//   needs no cookie, and each site can read it: the page docs/index.html
+//   uses it.
 // - Until the file READY_FILE exists, a page request with a valid cookie
 //   gets a page that says that the game starts, and loads again after
-//   5 seconds.
+//   3 seconds.
 //
-// Settings: GATE_PASSWORD (necessary; with no value, the gate is off and
-// the hook writes a warning), READY_FILE (optional).
+// Settings: GATE_PASSWORD (with no value, each person can open the site,
+// and the hook writes a warning), READY_FILE (optional).
 const http = require('http')
 const fs = require('fs')
 const crypto = require('crypto')
@@ -112,6 +115,10 @@ function checkForm (req, res) {
   req.on('end', () => {
     const form = new URLSearchParams(body.slice(0, 4096))
     const target = safeTarget(form.get('next'))
+    if (!password) {
+      res.writeHead(303, { location: target, 'cache-control': 'no-store' })
+      return res.end()
+    }
     if (blocked(address)) return showForm(res, target, 'Too many wrong passwords. Wait 10 minutes.', 429)
     if (!rightPassword(form.get('password') || '')) {
       failures.get(address).push(Date.now())
@@ -134,12 +141,17 @@ function wantsPage (req) {
 function handle (req, res) {
   const url = String(req.url)
   const path = url.split('?')[0]
+  if (path === '/state') {
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*' })
+    res.end(JSON.stringify({ ready: !readyFile || fs.existsSync(readyFile), password: Boolean(password) }))
+    return true
+  }
   if (path === '/gate') {
-    if (req.method === 'POST') checkForm(req, res)
+    if (req.method === 'POST' || !password) checkForm(req, res)
     else showForm(res, new URLSearchParams(url.split('?')[1] || '').get('next'))
     return true
   }
-  if (!validCookie(req.headers.cookie)) {
+  if (password && !validCookie(req.headers.cookie)) {
     if (wantsPage(req)) {
       res.writeHead(302, { location: '/gate?next=' + encodeURIComponent(safeTarget(url)), 'cache-control': 'no-store' })
       res.end()
@@ -151,7 +163,7 @@ function handle (req, res) {
   }
   if (readyFile && !fs.existsSync(readyFile) && wantsPage(req) && path === '/') {
     page(res, 503, 'The game starts', `<h1>The game starts</h1>
-<p>Wait a minute. This page loads again by itself.</p>`, '<meta http-equiv="refresh" content="5">')
+<p>Wait a minute. This page loads again by itself.</p>`, '<meta http-equiv="refresh" content="3">')
     return true
   }
   return false
@@ -159,14 +171,15 @@ function handle (req, res) {
 
 if (!password) {
   console.warn('gate: GATE_PASSWORD has no value. The web server is open to each person.')
-} else {
+}
+if (password || readyFile) {
   const createServer = http.createServer
   http.createServer = function (...args) {
     const server = createServer.apply(this, args)
     const emit = server.emit
     server.emit = function (event, req, resOrSocket) {
       if (event === 'request' && handle(req, resOrSocket)) return true
-      if (event === 'upgrade' && !validCookie(req.headers.cookie)) {
+      if (event === 'upgrade' && password && !validCookie(req.headers.cookie)) {
         resOrSocket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
         resOrSocket.destroy()
         return true

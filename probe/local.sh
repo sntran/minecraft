@@ -21,6 +21,11 @@
 #   VIAPROXY=0       no ViaProxy (only the direct client can play)
 # The game proxy listens on port 25567, behind the WebSocket address /mc.
 # The file run/ready exists when the chain is ready.
+# CLIENT_READY_FILE: if it has a value, the start waits until this file
+# exists before it uses CLIENT_DIR and GAME_PROXY_BIN. The game server
+# starts in the meantime.
+# WAIT_PAGE_PID: a program that shows a page on PORT until the web server
+# starts (deploy/play-session.sh). The start stops it.
 # The start accepts the Minecraft EULA for the server (probe/start-server.sh).
 set -u
 
@@ -30,7 +35,6 @@ LOGS=$RUN/logs
 WEB=$RUN/web
 HOST=${HOST:-127.0.0.1}
 PORT=${PORT:-8080}
-export NODE_PATH=$ROOT/probe/node_modules
 
 stop() {
   rm -f "$RUN/ready"
@@ -53,17 +57,25 @@ stop() {
 
 wait_port() {
   local n=0
-  while [ $n -lt "$2" ]; do
+  while [ $n -lt $(( $2 * 4 )) ]; do
     (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null && return 0
-    sleep 1
+    sleep 0.25
     n=$((n + 1))
   done
   return 1
 }
 
+
+# Stop the start, and the other parts that run in the background.
 fail() {
   echo "$*" >&2
+  kill $(jobs -p) 2>/dev/null
   exit 1
+}
+
+# Wait for a part of the start that runs in the background.
+wait_part() {
+  wait "$1" || fail "A part of the start failed."
 }
 
 if [ "${1:-start}" = stop ]; then
@@ -75,67 +87,93 @@ fi
 stop
 PUBLIC_URL=${PUBLIC_URL:-http://$HOST:$PORT}
 mkdir -p "$LOGS" "$WEB/public" "$RUN/via/plugins/Infinite"
-[ -d "$ROOT/probe/node_modules" ] || (cd "$ROOT/probe" && npm install --no-audit --no-fund) || fail "npm install failed."
 
-# 1. The browser client: a build of client/build.sh, or release 3.0.0 with
-#    the SHA-256 of the file.
-if [ -n "${CLIENT_DIR:-}" ]; then
-  [ -f "$CLIENT_DIR/server.js" ] || fail "The directory $CLIENT_DIR has no client."
-  # The copy is skipped if the client did not change since the last start.
-  # Then the web server starts sooner after a stop of the machine.
-  client_stamp=$(cat "$CLIENT_DIR/server.js" "$CLIENT_DIR/dist/index.html" | sha256sum)
-  if [ "$(cat "$WEB/client.stamp" 2>/dev/null)" != "$client_stamp" ] || [ ! -f "$WEB/server.js" ]; then
-    rm -rf "$WEB/dist" "$WEB/server.js" "$WEB/client.stamp"
-    cp -r "$CLIENT_DIR/dist" "$WEB/dist"
-    cp "$CLIENT_DIR/server.js" "$WEB/server.js"
-    printf '%s' "$client_stamp" > "$WEB/client.stamp"
+# The parts of the start run at the same time where they can.
+
+# 1. The files of the game, and the resource pack, which is made from them.
+get_server() {
+  bash "$ROOT/probe/start-server.sh" download > "$LOGS/server-get.log" 2>&1 || fail "The server file did not download. See $LOGS/server-get.log."
+}
+make_pack() {
+  if [ ! -d "$RUN/game/assets" ]; then
+    bash "$ROOT/probe/get-assets.sh" "$RUN/game" > "$LOGS/assets.log" 2>&1 || fail "The game files did not download. See $LOGS/assets.log."
   fi
-elif [ ! -f "$WEB/server.js" ]; then
-  (
-    cd "$WEB" || exit 1
-    curl -fsSL -o self-host.zip https://github.com/zardoy/minecraft-web-client/releases/download/v3.0.0/self-host.zip || exit 1
-    echo "626131a44e78e28aa13035e6c456d3d5477fd321710b8af7cc8da63a374c772e  self-host.zip" | sha256sum -c - || exit 1
-    unzip -q -o self-host.zip
-  ) > "$LOGS/web-get.log" 2>&1 || fail "The browser client did not download. See $LOGS/web-get.log."
-fi
+  # The pack is made again only if the script or the game files changed.
+  local pack_stamp
+  pack_stamp=$(cat "$ROOT/layer/make-pack.js" "$RUN/game/version.json" 2>/dev/null | sha256sum)
+  if [ "$(cat "$RUN/pack.stamp" 2>/dev/null)" != "$pack_stamp" ] || [ ! -f "$WEB/public/pack.zip" ]; then
+    rm -rf "$RUN/pack" "$WEB/public/pack.zip" "$RUN/pack.stamp"
+    node "$ROOT/layer/make-pack.js" "$RUN/game" "$RUN/pack" > "$LOGS/pack.log" 2>&1 || fail "The resource pack was not made. See $LOGS/pack.log."
+    ( cd "$RUN/pack" && zip -q -r "$WEB/public/pack.zip" . ) || fail "The resource pack was not made."
+    printf '%s' "$pack_stamp" > "$RUN/pack.stamp"
+  fi
+}
 
-# 2. The resource pack. It is made from the files of the game.
-if [ ! -d "$RUN/game/assets" ]; then
-  bash "$ROOT/probe/get-assets.sh" "$RUN/game" > "$LOGS/assets.log" 2>&1 || fail "The game files did not download. See $LOGS/assets.log."
-fi
-# The pack is made again only if the script or the game files changed.
-pack_stamp=$(cat "$ROOT/layer/make-pack.js" "$RUN/game/version.json" 2>/dev/null | sha256sum)
-if [ "$(cat "$RUN/pack.stamp" 2>/dev/null)" != "$pack_stamp" ] || [ ! -f "$WEB/public/pack.zip" ]; then
-  rm -rf "$RUN/pack" "$WEB/public/pack.zip" "$RUN/pack.stamp"
-  node "$ROOT/layer/make-pack.js" "$RUN/game" "$RUN/pack" > "$LOGS/pack.log" 2>&1 || fail "The resource pack was not made. See $LOGS/pack.log."
-  ( cd "$RUN/pack" && zip -q -r "$WEB/public/pack.zip" . ) || fail "The resource pack was not made."
-  printf '%s' "$pack_stamp" > "$RUN/pack.stamp"
-fi
-
-# The page script for the sky and the private settings (layer/page). The
-# web hook gives the page script the values of each dimension.
-bash "$ROOT/layer/page/install.sh" "$WEB" > "$LOGS/page-setup.log" 2>&1 || fail "The page was not prepared. See $LOGS/page-setup.log."
-
-# The gate must be the last hook, so that it sees each request first.
-export READY_FILE=$RUN/ready
-HOOKS=(-r "$ROOT/probe/guard.js" -r "$ROOT/layer/web-hook.js")
-[ -n "${GATE_PASSWORD:-}" ] && HOOKS+=(-r "$ROOT/layer/gate.js")
-( cd "$WEB" && exec node "${HOOKS[@]}" server.js --prod "$PORT" --log ) > "$LOGS/web.log" 2>&1 &
-wait_port "$PORT" 60 || fail "The browser client did not start. See $LOGS/web.log."
+# 2. The browser client: a build of client/build.sh, or release 3.0.0 with
+#    the SHA-256 of the file.
+get_client() {
+  if [ -n "${CLIENT_DIR:-}" ]; then
+    [ -f "$CLIENT_DIR/server.js" ] || fail "The directory $CLIENT_DIR has no client."
+    # The copy is skipped if the client did not change since the last start.
+    # Then the web server starts sooner after a stop of the machine.
+    local client_stamp
+    client_stamp=$(cat "$CLIENT_DIR/server.js" "$CLIENT_DIR/dist/index.html" | sha256sum)
+    if [ "$(cat "$WEB/client.stamp" 2>/dev/null)" != "$client_stamp" ] || [ ! -f "$WEB/server.js" ]; then
+      rm -rf "$WEB/dist" "$WEB/server.js" "$WEB/client.stamp"
+      cp -r "$CLIENT_DIR/dist" "$WEB/dist"
+      cp "$CLIENT_DIR/server.js" "$WEB/server.js"
+      printf '%s' "$client_stamp" > "$WEB/client.stamp"
+    fi
+  elif [ ! -f "$WEB/server.js" ]; then
+    (
+      cd "$WEB" || exit 1
+      curl -fsSL -o self-host.zip https://github.com/zardoy/minecraft-web-client/releases/download/v3.0.0/self-host.zip || exit 1
+      echo "626131a44e78e28aa13035e6c456d3d5477fd321710b8af7cc8da63a374c772e  self-host.zip" | sha256sum -c - || exit 1
+      unzip -q -o self-host.zip
+    ) > "$LOGS/web-get.log" 2>&1 || fail "The browser client did not download. See $LOGS/web-get.log."
+  fi
+  # The page script for the sky and the private settings (layer/page).
+  bash "$ROOT/layer/page/install.sh" "$WEB" > "$LOGS/page-setup.log" 2>&1 || fail "The page was not prepared. See $LOGS/page-setup.log."
+}
 
 # 3. The game server. It sends the address of the resource pack to the client.
-export RESOURCE_PACK_URL="$PUBLIC_URL/pack.zip"
-export RESOURCE_PACK_SHA1=$(sha1sum < "$WEB/public/pack.zip" | cut -d' ' -f1)
-bash "$ROOT/probe/start-server.sh" > "$LOGS/start-server.log" 2>&1 || fail "The game server did not start. See $LOGS/start-server.log."
-for name in ${OPS:-}; do
-  timeout 3 bash -c 'echo "op $1" > "$2"' _ "$name" "$RUN/console.in"
-done
+start_game() {
+  export RESOURCE_PACK_URL="$PUBLIC_URL/pack.zip"
+  export RESOURCE_PACK_SHA1=$(sha1sum < "$WEB/public/pack.zip" | cut -d' ' -f1)
+  bash "$ROOT/probe/start-server.sh" > "$LOGS/start-server.log" 2>&1 || fail "The game server did not start. See $LOGS/start-server.log."
+}
 
-# The values of the overworld. This also downloads the client file and
-# compiles the program, thus the first request of a player is not slow.
-if ! grep -q '"format":2' "$RUN/dims/dim-0.json" 2>/dev/null; then
-  bash "$ROOT/layer/dimdump.sh" "$RUN/dims" 0 > "$LOGS/dimdump.log" 2>&1 || fail "The dimension values were not made. See $LOGS/dimdump.log."
+# The values of the overworld. This also gets the mappings and compiles the
+# program, thus the first request of a player is not slow.
+make_dimensions() {
+  if [ ! -f "$RUN/dimdump/classes/infinite/DimDump.class" ] || ! grep -q '"format":2' "$RUN/dims/dim-0.json" 2>/dev/null; then
+    bash "$ROOT/layer/dimdump.sh" "$RUN/dims" 0 > "$LOGS/dimdump.log" 2>&1 || fail "The dimension values were not made. See $LOGS/dimdump.log."
+  fi
+}
+
+get_server & server_part=$!
+make_pack & pack_part=$!
+wait_part $pack_part
+wait_part $server_part
+start_game & game_part=$!
+make_dimensions & dimensions_part=$!
+
+if [ -n "${CLIENT_READY_FILE:-}" ]; then
+  until [ -e "$CLIENT_READY_FILE" ]; do sleep 0.25; done
 fi
+get_client & wait_part $!
+
+# The web hook gives the page script the values of each dimension. The
+# gate must be the last hook, so that it sees each request first. Without
+# a password, it only shows the page "The game starts".
+export READY_FILE=$RUN/ready
+HOOKS=(-r "$ROOT/probe/guard.js" -r "$ROOT/layer/web-hook.js" -r "$ROOT/layer/gate.js")
+if [ -n "${WAIT_PAGE_PID:-}" ]; then
+  kill "$WAIT_PAGE_PID" 2>/dev/null
+  while kill -0 "$WAIT_PAGE_PID" 2>/dev/null; do sleep 0.1; done
+fi
+( cd "$WEB" && exec node "${HOOKS[@]}" server.js --prod "$PORT" --log ) > "$LOGS/web.log" 2>&1 &
+wait_port "$PORT" 60 || fail "The browser client did not start. See $LOGS/web.log."
 
 # 4. ViaProxy and the plugin, for the release client (1.21.4).
 if [ "${VIAPROXY:-1}" != 0 ]; then
@@ -180,14 +218,16 @@ if [ "$GAME_PROXY" = 1 ]; then
   wait_port 25567 120 || fail "The game proxy did not start. See $LOGS/proxy.log."
 fi
 [ "${VIAPROXY:-1}" != 0 ] || [ "$GAME_PROXY" = 1 ] || fail "With VIAPROXY=0, the game proxy is necessary (GAME_PROXY_BIN or BEAM_COM)."
+wait_part $dimensions_part
+wait_part $game_part
+for name in ${OPS:-}; do
+  timeout 3 bash -c 'echo "op $1" > "$2"' _ "$name" "$RUN/console.in"
+done
 touch "$RUN/ready"
 
 echo "Ready. Open this link in the browser:"
-if [ "$GAME_PROXY" = 1 ]; then
-  # The WebSocket address of the game: ws:// for http://, wss:// for https://.
-  game_ws=$(node -p 'encodeURIComponent(process.argv[1].replace(/^http/, "ws") + "/mc")' "$PUBLIC_URL")
-  echo "$PUBLIC_URL/?ip=$game_ws&version=1.15.9&username=kid&setting=serverResourcePacks:%22always%22"
-fi
+# The web hook changes the short address to the address of the game.
+[ "$GAME_PROXY" = 0 ] || echo "$PUBLIC_URL/"
 if [ "${VIAPROXY:-1}" != 0 ]; then
   echo "$PUBLIC_URL/?ip=127.0.0.1:25566&version=1.21.4&username=kid&proxy=$PUBLIC_URL&setting=serverResourcePacks:%22always%22"
 fi

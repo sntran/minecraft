@@ -59,6 +59,10 @@ async function main () {
   r = await request('GET', '/pack.zip', {})
   assert.strictEqual(r.status, 401, 'a file with no cookie is refused')
 
+  r = await request('GET', '/state', {})
+  assert.deepStrictEqual(JSON.parse(r.text), { ready: false, password: true }, 'the state needs no cookie')
+  assert.strictEqual(r.headers['access-control-allow-origin'], '*')
+
   r = await request('GET', '/gate?next=/x', page)
   assert.strictEqual(r.status, 200)
   assert.match(r.text, /type="password"/)
@@ -85,6 +89,7 @@ async function main () {
   fs.writeFileSync(process.env.READY_FILE, '')
   r = await request('GET', '/', { ...page, cookie })
   assert.strictEqual(r.status, 200, 'after the game is ready, the page comes from the web server')
+  assert.strictEqual(JSON.parse((await request('GET', '/state', {})).text).ready, true)
 
   assert.strictEqual(await upgrade(''), 'HTTP/1.1 401 Unauthorized', 'a WebSocket with no cookie is refused')
   assert.strictEqual(await upgrade(cookie), 'HTTP/1.1 101 Switching Protocols', 'a WebSocket with the cookie is accepted')

@@ -1,19 +1,24 @@
 // Load this file before the web server of the browser client (node -r).
+// It changes the short address of the site to the address that joins the
+// game: / becomes /?ip=...&autoConnect=1. With /?name=anna, the name of the
+// player is anna; without it, the name is kid.
 // It adds three addresses to the web server:
 //   /dims/dim-<number>.json   the values of a dimension of 20w14infinite
 //   /infinite-log             the report of the page script (POST)
 //   /mc                       a WebSocket to the game proxy
 //                             (proxy/infinite_proxy.ex, on the port
 //                             GAME_PROXY_PORT, the default is 25567)
-// If the file of a dimension does not exist, the hook runs layer/dimdump.sh
-// to make it. The first request for a dimension takes some seconds, because
-// a Java program starts. The directory is DIMS_DIR, or run/dims.
+// If the file of a dimension does not exist, layer/dimdump.sh makes it. The
+// hook starts this Java program one time, when the file READY_FILE exists,
+// and keeps it. Then a new dimension takes approximately 0.1 seconds, and
+// not 4 seconds. The directory is DIMS_DIR, or run/dims.
 // The report goes to the file PAGE_LOG, or run/logs/page.log: one line for
 // each message, with the time of the server.
 const http = require('http')
 const fs = require('fs')
 const path = require('path')
-const { execFile } = require('child_process')
+const { spawn } = require('child_process')
+const readline = require('readline')
 const net = require('net')
 
 const root = path.join(__dirname, '..')
@@ -42,15 +47,54 @@ function logPage (req, res) {
 }
 
 const waiting = new Map()
-// Only one Java program runs at a time.
-let last = Promise.resolve()
+let tool = null // The Java program, with the requests that wait for it.
+
+function startTool () {
+  if (tool) return tool
+  const child = spawn('bash', [path.join(root, 'layer', 'dimdump.sh'), dims, '-'], { stdio: ['pipe', 'pipe', 'ignore'] })
+  const current = tool = { child, jobs: new Map() }
+  // The program writes "<number> -> <file>" or "<number> -> error: <text>".
+  readline.createInterface({ input: child.stdout }).on('line', (line) => {
+    const match = /^(-?\d+) -> (.*)$/.exec(line)
+    const job = match && current.jobs.get(match[1])
+    if (!job) return
+    current.jobs.delete(match[1])
+    match[2].startsWith('error') ? job.reject(new Error(match[2])) : job.resolve()
+  })
+  const end = () => {
+    if (tool === current) tool = null
+    for (const job of current.jobs.values()) job.reject(new Error('The program for the dimensions stopped.'))
+    current.jobs.clear()
+  }
+  child.on('error', end)
+  child.on('exit', end)
+  child.stdin.on('error', () => {})
+  return current
+}
 
 function make (number) {
   return new Promise((resolve, reject) => {
-    execFile('bash', [path.join(root, 'layer', 'dimdump.sh'), dims, String(number)], { timeout: 180000 }, (err) => {
-      err ? reject(err) : resolve()
-    })
+    const { child, jobs } = startTool()
+    const timer = setTimeout(() => {
+      reject(new Error('The program for the dimensions does not answer.'))
+      child.kill()
+    }, 60000)
+    const done = (end) => (value) => { clearTimeout(timer); end(value) }
+    jobs.set(String(number), { resolve: done(resolve), reject: done(reject) })
+    child.stdin.write(number + '\n')
   })
+}
+
+// The program starts when the game is ready, thus the first player does not
+// wait for it.
+const readyFile = process.env.READY_FILE || ''
+if (readyFile) {
+  const timer = setInterval(() => {
+    if (!fs.existsSync(readyFile)) return
+    clearInterval(timer)
+    startTool()
+  }, 1000)
+  timer.unref()
 }
 
 // The format of layer/dimdump/DimDump.java. A file of an older format is
@@ -69,11 +113,10 @@ function dimension (number) {
   const file = path.join(dims, `dim-${number}.json`)
   if (current(file)) return Promise.resolve(file)
   if (!waiting.has(number)) {
-    const job = last.then(() => make(number)).then(() => {
+    const job = make(number).then(() => {
       if (!current(file)) throw new Error('The file was not made.')
       return file
     })
-    last = job.catch(() => {})
     waiting.set(number, job)
     job.then(() => waiting.delete(number), () => waiting.delete(number))
   }
@@ -98,6 +141,17 @@ function forwardGame (req, socket, head) {
   socket.on('close', () => proxy.destroy())
 }
 
+// The address that joins the game, for the short address of the site.
+function gameAddress (req) {
+  const [address, query] = String(req.url).split('?')
+  const given = new URLSearchParams(query || '')
+  if (address !== '/' || [...given.keys()].some((key) => key !== 'name')) return null
+  const name = /^\w{3,16}$/.test(given.get('name') || '') ? given.get('name') : 'kid'
+  const secure = req.headers['x-forwarded-proto'] === 'https'
+  const game = `${secure ? 'wss' : 'ws'}://${req.headers.host}/mc`
+  return `/?ip=${encodeURIComponent(game)}&version=1.15.9&username=${name}&autoConnect=1&setting=serverResourcePacks:%22always%22`
+}
+
 const createServer = http.createServer
 http.createServer = function (...args) {
   const server = createServer.apply(this, args)
@@ -110,6 +164,12 @@ http.createServer = function (...args) {
     const url = event === 'request' ? String(req.url).split('?')[0] : ''
     if (url === '/infinite-log' && req.method === 'POST') {
       logPage(req, res)
+      return true
+    }
+    const target = event === 'request' && req.method === 'GET' ? gameAddress(req) : null
+    if (target) {
+      res.writeHead(302, { location: target, 'cache-control': 'no-store' })
+      res.end()
       return true
     }
     const match = address.exec(url)

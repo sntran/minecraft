@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Infinite dimensions</title>
+<style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#1d1f21;color:#eee;font:20px system-ui,sans-serif}
+main{width:min(90vw,380px);text-align:center}
+h1{font-size:30px}
+input,button{box-sizing:border-box;width:100%;font:inherit;padding:14px;margin-top:12px;border-radius:8px;border:0}
+button{background:#4caf50;color:#fff;font-size:28px}
+#again{background:#444;font-size:18px}
+label{display:block;margin-top:16px;text-align:left;font-size:16px;color:#aaa}
+a{color:#8ab4f8;font-size:16px}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<main>
+<h1>Infinite dimensions</h1>
+<p id="text">I look for the game ...</p>
+<form id="play" method="post" hidden>
+<input type="hidden" name="next">
+<button type="submit">Play</button>
+<label>Your name <input id="name" autocomplete="off" pattern="\w{3,16}" maxlength="16" title="3 to 16 letters or numbers"></label>
+<label id="passwordLabel">Password <input type="password" name="password" autocomplete="current-password"></label>
+</form>
+<div id="off" hidden>
+<button id="again" type="button">Look again</button>
+<p><a href="https://github.com/sntran/minecraft/actions/workflows/play.yml">Start a session (for a parent)</a></p>
+</div>
+</main>
+<script>
+// This page has an address that does not change. It finds the play session
+// that runs (the deployment "play" of the repository), waits until the game
+// is ready, and opens the game. The tablet keeps the name and the password.
+// Without a sign-in, GitHub answers 60 requests each hour, thus the page
+// asks GitHub only one time each 75 seconds.
+const api = 'https://api.github.com/repos/sntran/minecraft/deployments'
+const $ = (id) => document.getElementById(id)
+const form = $('play')
+const store = {
+  get: (key) => { try { return localStorage.getItem('infinite-' + key) || '' } catch (err) { return '' } },
+  set: (key, value) => { try { localStorage.setItem('infinite-' + key, value) } catch (err) {} }
+}
+let site = null // The address of the session, or null.
+let failures = 0
+let timer = 0
+
+$('name').value = store.get('name') || 'kid'
+form.elements.password.value = store.get('password')
+
+function show (text, part) {
+  $('text').textContent = text
+  form.hidden = part !== 'play'
+  $('off').hidden = part !== 'off'
+}
+
+async function json (url) {
+  const response = await fetch(url, { cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(10000) })
+  if (!response.ok) throw new Error('status ' + response.status)
+  return response.json()
+}
+
+async function findSite () {
+  const [deployment] = await json(api + '?environment=play&per_page=1')
+  if (!deployment) return null
+  const [status] = await json(`${api}/${deployment.id}/statuses?per_page=1`)
+  if (!status || status.state !== 'success') return null
+  const url = new URL(status.environment_url)
+  // The password goes only to a tunnel address.
+  return url.protocol === 'https:' && url.hostname.endsWith('.trycloudflare.com') ? url.origin : null
+}
+
+async function look () {
+  clearTimeout(timer)
+  let wait = 75
+  try {
+    if (!site) site = await findSite()
+    if (!site) show('The game does not run.', 'off')
+  } catch (err) {
+    show('GitHub does not answer. Try again later.', 'off')
+  }
+  if (site) {
+    try {
+      const state = await json(site + '/state')
+      failures = 0
+      wait = state.ready ? 20 : 3
+      if (state.ready) {
+        form.action = site + '/gate'
+        $('passwordLabel').hidden = !state.password
+        show('The game is ready.', 'play')
+      } else show('The game starts. Wait a minute ...')
+    } catch (err) {
+      wait = 3
+      if (++failures < 20) show('The game starts. Wait a minute ...')
+      else { site = null; failures = 0; wait = 75; show('The game does not run.', 'off') }
+    }
+  }
+  if (!document.hidden) timer = setTimeout(look, wait * 1000)
+}
+
+form.addEventListener('submit', () => {
+  store.set('name', $('name').value)
+  store.set('password', form.elements.password.value)
+  form.elements.next.value = '/?name=' + encodeURIComponent($('name').value)
+})
+$('again').addEventListener('click', look)
+document.addEventListener('visibilitychange', () => { if (!document.hidden) look() })
+look()
+</script>
+</body>
+</html>

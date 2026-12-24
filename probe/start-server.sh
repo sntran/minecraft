@@ -2,6 +2,8 @@
 # Download the official 20w14infinite server from Mojang and start it.
 # The server files stay on the computer. They do not go into the repository.
 # A server file that exists and has the correct SHA-1 is not downloaded again.
+# Usage: bash probe/start-server.sh [download]
+# With "download", the script only gets the server file.
 #
 # Settings: VIEW_DISTANCE (6), GAMEMODE (creative), DIFFICULTY (peaceful),
 # PLAYER_IDLE_TIMEOUT (0: no limit; else the minutes before the server
@@ -20,9 +22,11 @@ META=https://piston-meta.mojang.com/v1/packages/c72805a04a8e08cd5d773230293dc88c
 URL=$(node -p "require('./version.json').downloads.server.url")
 SHA=$(node -p "require('./version.json').downloads.server.sha1")
 if ! echo "$SHA  server.jar" | sha1sum -c --status - 2>/dev/null; then
-  curl -fsSL "$URL" -o server.jar
+  curl -fsSL "$URL" -o server.jar.part
+  mv server.jar.part server.jar
 fi
 echo "$SHA  server.jar" | sha1sum -c -
+[ "${1:-}" != download ] || exit 0
 
 # The server does not start until the Minecraft EULA is accepted.
 echo "eula=true" > eula.txt
@@ -56,12 +60,12 @@ nohup bash -c "tail -f '$RUN/console.in' | java ${SERVER_JAVA_OPTS:--Xms1G -Xmx3
 echo $! > "$RUN/server.pid"
 
 # Wait until the server is ready.
-for i in $(seq 1 $(( ${SERVER_START_SECONDS:-240} / 2 ))); do
+for i in $(seq 1 $(( ${SERVER_START_SECONDS:-240} * 2 ))); do
   if grep -q 'Done (' "$RUN/logs/server.log"; then
     echo "The server is ready."
     exit 0
   fi
-  sleep 2
+  sleep 0.5
 done
 echo "The server did not become ready." >&2
 tail -n 40 "$RUN/logs/server.log" >&2

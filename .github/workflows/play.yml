@@ -1,12 +1,12 @@
-# A play session of the Fly.io image on a GitHub runner, for tests on a
-# phone or a tablet (deploy/play-session.sh).
+# A play session on a GitHub runner, for tests on a phone or a tablet
+# (deploy/play-session.sh).
 #
 # Start: Actions, play, "Run workflow". The field "hours" sets the length
 # of the session (1 to 5). The field "password" is the password of the
 # site; the logs do not show it. Without a password, each person with the
 # link can open the game. After approximately 10 seconds, the link is on
 # the page Deployments of the repository ("play", "View deployment"), and
-# in the log of the step "Start the tunnel".
+# in the log of the step "Start the game and the tunnel".
 #
 # A push that changes the file deploy/play on a branch with the prefix
 # feat/ or spike/ also starts a session. Its line "hours=N" sets the length.
@@ -62,6 +62,19 @@ jobs:
           echo "MINUTES=$((hours * 60))" >> "$GITHUB_ENV"
 
       - name: Get the world of the last session
+        id: world
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            run/server/world
+            run/dims
+          key: world-${{ github.run_id }}
+          restore-keys: world-
+
+      # Before 2026-12-24, the world was in a different directory. This step
+      # and the next one move it, one time.
+      - name: Get the world from the old directory
+        if: steps.world.outputs.cache-matched-key == ''
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -70,51 +83,72 @@ jobs:
           key: world-${{ github.run_id }}
           restore-keys: world-
 
-      # The link is on debug/play before the image is ready.
-      - name: Start the tunnel
+      - name: Move the world from the old directory
+        if: steps.world.outputs.cache-matched-key == ''
+        run: |
+          mkdir -p run/server
+          [ ! -d run/data/run/server/world ] || sudo mv run/data/run/server/world run/server/world
+          [ ! -d run/data/run/dims ] || sudo mv run/data/run/dims run/dims
+          sudo chown -R "$(id -u):$(id -g)" run
+
+      # The game server starts while the next steps get the browser client.
+      - name: Start the game and the tunnel
         env:
           GATE_PASSWORD: ${{ secrets.GATE_PASSWORD }}
           GH_TOKEN: ${{ github.token }}
-        run: bash deploy/play-session.sh tunnel
+        run: bash deploy/play-session.sh start
 
-      - uses: docker/setup-buildx-action@v3
-
-      # The cache keeps the layers of all stages (mode=max). The stage
-      # "client" deletes the server file in the same step that makes the
-      # data report, thus no layer has a file of Mojang. The layers have the
-      # data report and the client tables, which come from the report.
-      - name: Build the image
-        continue-on-error: true
-        uses: docker/build-push-action@v6
+      # The two built parts. They have no file of Mojang: the build deletes
+      # the server file. The client has tables from the data report.
+      - name: Get the browser client
+        id: client
+        uses: actions/cache/restore@v4
         with:
-          context: .
-          file: deploy/Dockerfile
-          tags: infinite
-          load: true
-          cache-from: type=gha,scope=play
-          cache-to: type=gha,mode=max,scope=play
+          path: run/parts/client
+          key: client-${{ hashFiles('client/**', 'deploy/Dockerfile') }}
+
+      - name: Get the game proxy
+        id: proxy
+        uses: actions/cache/restore@v4
+        with:
+          path: run/parts/proxy
+          key: proxy-${{ hashFiles('proxy/infinite_proxy.ex', 'deploy/Dockerfile') }}
+
+      - name: Build the parts that are not in the cache
+        run: bash deploy/play-session.sh parts
+
+      - name: Keep the browser client
+        if: steps.client.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: run/parts/client
+          key: ${{ steps.client.outputs.cache-primary-key }}
+
+      - name: Keep the game proxy
+        if: steps.proxy.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: run/parts/proxy
+          key: ${{ steps.proxy.outputs.cache-primary-key }}
 
       - name: Run the session
         run: bash deploy/play-session.sh run
 
-      # This step also runs when the run is cancelled. The stop signal makes
-      # the game server save the world.
+      # This step also runs when the run is cancelled. The game server then
+      # saves the world.
       - name: Stop the game
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          docker stop -t 90 infinite > /dev/null 2>&1 || true
-          bash deploy/play-session.sh end
-          sudo chmod -R a+rX run/data 2>/dev/null || true
+        run: bash deploy/play-session.sh end
 
       - name: Save the world
         if: always()
         uses: actions/cache/save@v4
         with:
           path: |
-            run/data/run/server/world
-            run/data/run/dims
+            run/server/world
+            run/dims
           key: world-${{ github.run_id }}
 
       - name: Keep the logs
@@ -122,5 +156,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: logs
-          path: run/data/run/logs
+          path: run/logs
           if-no-files-found: ignore

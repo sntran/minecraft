@@ -8,6 +8,10 @@
 # Stage "proxy": the game proxy (proxy/infinite_proxy.ex) as one executable,
 # made with beam.com.
 #
+# The stages "client-files" and "proxy-files" have only the result of the
+# two stages. A play session on a GitHub runner uses them without the image:
+#   docker build -f deploy/Dockerfile --target client-files --output run/parts/client .
+#
 # The last stage contains no file of Mojang: deploy/start.sh downloads them
 # to the volume at the first start.
 
@@ -36,6 +40,12 @@ RUN curl -fsSL -o beam.com https://github.com/sntran/BEAM.com/releases/download/
 COPY proxy/infinite_proxy.ex .
 RUN sh ./beam.com infinite_proxy.ex -o /infinite-proxy.com
 
+FROM scratch AS client-files
+COPY --from=client /client-out /
+
+FROM scratch AS proxy-files
+COPY --from=proxy /infinite-proxy.com /
+
 FROM node:22-bookworm-slim
 
 RUN apt-get update \
@@ -43,8 +53,6 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY probe/package.json probe/package-lock.json probe/
-RUN cd probe && npm ci --no-audit --no-fund
 COPY probe probe
 COPY layer layer
 COPY deploy deploy

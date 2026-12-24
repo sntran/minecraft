@@ -57,14 +57,21 @@
   var playerBiome = null
   var playerBiomeTime = 0
   var readyReported = false
+  var nearReported = false
 
   // A dimension that the client builds slowly gets a render distance of 2
   // (for example "sos": stacked slabs, flower pots, fences, and panes, with
   // much geometry). The usual distance comes back at the next change of the
-  // world. The limits come from tests (FINDINGS.md, "Fourteenth test").
-  var SLOW_CHECK_MS = 12000
-  var SLOW_SECTIONS_PER_SECOND = 10
-  var speedChecked = false
+  // world. The server also makes a new dimension slowly (approximately 10
+  // columns each second), thus only the time in which the client has work
+  // counts: from the first section, while columns wait for the client. A
+  // device with many frames each second is not slow. The limits come from
+  // tests (FINDINGS.md, "Fourteenth test" and "Fifteenth test").
+  var SLOW_CHECK_MS = 8000
+  var SLOW_SECTIONS_PER_SECOND = 8
+  var SLOW_WAITING_SECTIONS = 10
+  var FAST_FPS = 75
+  var work = null // The work of the client since the last change of the world.
   var loweredFrom = null
 
   // Send one line of the report. The browser sends it also if the page
@@ -122,6 +129,7 @@
       dimension: wanted ? wanted.number : null,
       columns: bot && bot.world && bot.world.getColumns ? bot.world.getColumns().length : null,
       sections: world && world.sectionObjects ? Object.keys(world.sectionObjects).length : null,
+      waiting: world && world.sectionsWaiting ? world.sectionsWaiting.size : null,
       ready: world ? !!world.allChunksFinished : null,
       distance: window.options ? window.options.renderDistance : null,
       fps: world ? world.lastFps : null,
@@ -149,7 +157,8 @@
     wanted = null
     loadingSince = Date.now()
     readyReported = false
-    speedChecked = false
+    nearReported = false
+    work = { ms: 0, last: 0, first: 0, frames: 0, samples: 0, checked: false }
     if (loweredFrom !== null && window.options) {
       window.options.renderDistance = loweredFrom
       loweredFrom = null
@@ -178,8 +187,15 @@
     bot._client.on('end', function (reason) { report('end', { reason: String(reason).slice(0, 300) }) })
     bot._client.on('error', function (err) { report('client-error', { message: String(err && err.message).slice(0, 300) }) })
     bot._client.on('kick_disconnect', function (packet) { report('kick', { reason: JSON.stringify(packet).slice(0, 300) }) })
+    bot._client.prependListener('resource_pack_send', onResourcePack)
     guardWrites(bot._client)
     report('connect', {})
+  }
+
+  // The resource pack is on the same site as this page. The server does not
+  // know the address of the site: it can be a tunnel or a local address.
+  function onResourcePack (packet) {
+    if (packet && /\/pack\.zip$/.test(packet.url || '')) packet.url = location.origin + '/pack.zip'
   }
 
   // One packet that the client can not encode stops the encoder of the
@@ -497,23 +513,62 @@
 
     // The time from the change of the world until the chunks are ready.
     var waited = Date.now() - loadingSince
-    if (!speedChecked && !readyReported && waited > SLOW_CHECK_MS && loadingSince > 0) {
-      speedChecked = true
-      var built = world.sectionObjects ? Object.keys(world.sectionObjects).length : 0
-      var rate = Math.round(built / (waited / 1000) * 10) / 10
-      var options = window.options
-      if (!world.allChunksFinished && rate < SLOW_SECTIONS_PER_SECOND && options && options.renderDistance > 2) {
-        loweredFrom = options.renderDistance
-        options.renderDistance = 2
-        report('distance', { from: loweredFrom, to: 2, sectionsPerSecond: rate })
-      }
+    checkSpeed(world)
+    if (!nearReported && waited > 500 && (world.allChunksFinished || nearColumnsReady(world))) {
+      nearReported = true
+      report('near', { seconds: Math.round(waited / 100) / 10 })
     }
     if (!readyReported && waited > 2000 && world.allChunksFinished) {
       readyReported = true
       report('ready', { seconds: Math.round(waited / 100) / 10, sections: world.sectionObjects ? Object.keys(world.sectionObjects).length : null })
     }
-    // The sign goes away when the chunks are ready, or after one minute.
-    if (sign && sign.style.display !== 'none' && waited > 2000 && (world.allChunksFinished || waited > 60000)) hideSign()
+    // The sign goes away when the player can move: the columns around the
+    // player are ready. It also goes away after one minute.
+    if (sign && sign.style.display !== 'none' && (nearReported || waited > 60000)) hideSign()
+  }
+
+  // The column of the player and the 8 columns around it.
+  function nearColumnsReady (world) {
+    var position = hooked && hooked.entity && hooked.entity.position
+    if (!position || !world.finishedChunks) return false
+    var x = Math.floor(position.x / 16)
+    var z = Math.floor(position.z / 16)
+    for (var i = -1; i <= 1; i++) {
+      for (var k = -1; k <= 1; k++) {
+        if (!world.finishedChunks[(x + i) * 16 + ',' + (z + k) * 16]) return false
+      }
+    }
+    return true
+  }
+
+  // Lower the render distance if the client itself is slow.
+  function checkSpeed (world) {
+    var now = performance.now()
+    if (!work || work.checked || readyReported || !world.sectionsWaiting) return
+    var built = world.sectionObjects ? Object.keys(world.sectionObjects).length : 0
+    var waiting = world.sectionsWaiting.size
+    if (work.last && waiting > 0 && built > 0) {
+      work.ms += now - work.last
+      work.frames += world.lastFps || 0
+      work.samples++
+    } else if (!work.ms) {
+      work.first = built
+    }
+    work.last = now
+    if (work.ms < SLOW_CHECK_MS) return
+    work.checked = true
+    var rate = Math.round((built - work.first) / (work.ms / 1000) * 10) / 10
+    var fps = Math.round(work.frames / work.samples)
+    var options = window.options
+    var slow = rate < SLOW_SECTIONS_PER_SECOND && waiting >= SLOW_WAITING_SECTIONS && fps < FAST_FPS
+    var data = { slow: slow, sectionsPerSecond: rate, waiting: waiting, fps: fps }
+    if (slow && options && options.renderDistance > 2) {
+      loweredFrom = options.renderDistance
+      options.renderDistance = 2
+      data.from = loweredFrom
+      data.to = 2
+    }
+    report('speed', data)
   }
 
   window.addEventListener('error', function (event) {
